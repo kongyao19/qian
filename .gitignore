@@ -82,6 +82,9 @@ out
 .nuxt
 dist
 .output
+data/
+src-tauri/target/
+src-tauri/gen/
 
 # Gatsby files
 .cache/
@@ -141,3 +144,4 @@ dist
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
+.verify/
