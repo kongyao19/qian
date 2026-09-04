@@ -1,4 +1,14 @@
-use std::{fs, path::PathBuf};
+use argon2::{password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Argon2};
+use rand::{rngs::OsRng, RngCore};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf, sync::Mutex};
+use tauri::Manager;
+use zeroize::Zeroize;
+
+struct AppLock(Mutex<bool>);
+
+#[derive(Serialize, Deserialize)]
+struct PasswordConfig { version: u8, hash: String }
 
 fn data_directory() -> Result<PathBuf, String> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -11,13 +21,82 @@ fn data_directory() -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-fn database_url() -> Result<String, String> {
+fn database_url(state: tauri::State<AppLock>) -> Result<String, String> {
+    require_unlocked(state)?;
     let path = data_directory()?.join("qianlai.db");
     Ok(format!("sqlite:{}", path.to_string_lossy().replace('\\', "/")))
 }
 
+fn password_path() -> Result<PathBuf, String> { Ok(data_directory()?.join("auth.json")) }
+
+fn read_password_config() -> Result<Option<PasswordConfig>, String> {
+    let path = password_path()?;
+    if !path.exists() { return Ok(None); }
+    let contents = fs::read_to_string(path).map_err(|error| format!("Could not read password configuration: {error}"))?;
+    serde_json::from_str(&contents).map(Some).map_err(|_| "Password configuration is invalid. QianLai will not erase or bypass it.".into())
+}
+
+fn verify_password(password: &str, config: &PasswordConfig) -> Result<bool, String> {
+    let parsed = PasswordHash::new(&config.hash).map_err(|_| "Password configuration is invalid. QianLai will not erase or bypass it.".to_string())?;
+    Ok(Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+}
+
+fn write_password(mut password: String) -> Result<(), String> {
+    if password.is_empty() { password.zeroize(); return Err("Password cannot be empty.".into()); }
+    let mut salt_bytes = [0u8; 16]; OsRng.fill_bytes(&mut salt_bytes);
+    let salt = SaltString::encode_b64(&salt_bytes).map_err(|_| "Could not create a password salt.".to_string())?;
+    salt_bytes.zeroize();
+    let hash = Argon2::default().hash_password(password.as_bytes(), &salt)
+        .map_err(|_| "Could not hash the password.".to_string())?.to_string();
+    password.zeroize();
+    let path = password_path()?;
+    let payload = serde_json::to_vec_pretty(&PasswordConfig { version: 1, hash })
+        .map_err(|error| format!("Could not prepare password configuration: {error}"))?;
+    fs::write(&path, payload).map_err(|error| format!("Could not save password configuration: {error}"))
+}
+
 #[tauri::command]
-fn write_backup(path: String, content: String) -> Result<(), String> {
+fn password_status() -> Result<bool, String> { Ok(read_password_config()?.is_some()) }
+
+#[tauri::command]
+fn setup_password(password: String, state: tauri::State<AppLock>) -> Result<(), String> {
+    if read_password_config()?.is_some() { return Err("A password is already configured.".into()); }
+    write_password(password)?;
+    *state.0.lock().map_err(|_| "App lock is unavailable.")? = true;
+    Ok(())
+}
+
+#[tauri::command]
+fn unlock_app(mut password: String, state: tauri::State<AppLock>) -> Result<(), String> {
+    let config = read_password_config()?.ok_or_else(|| "Create a password first.".to_string())?;
+    let valid = verify_password(&password, &config)?; password.zeroize();
+    if !valid { return Err("Incorrect password.".into()); }
+    *state.0.lock().map_err(|_| "App lock is unavailable.")? = true;
+    Ok(())
+}
+
+#[tauri::command]
+fn lock_app(state: tauri::State<AppLock>) -> Result<(), String> {
+    *state.0.lock().map_err(|_| "App lock is unavailable.")? = false; Ok(())
+}
+
+#[tauri::command]
+fn require_unlocked(state: tauri::State<AppLock>) -> Result<(), String> {
+    if *state.0.lock().map_err(|_| "App lock is unavailable.")? { Ok(()) } else { Err("QianLai is locked.".into()) }
+}
+
+#[tauri::command]
+fn change_password(mut current_password: String, new_password: String, state: tauri::State<AppLock>) -> Result<(), String> {
+    require_unlocked(state.clone())?;
+    let config = read_password_config()?.ok_or_else(|| "No password is configured.".to_string())?;
+    let valid = verify_password(&current_password, &config)?; current_password.zeroize();
+    if !valid { return Err("Current password is incorrect.".into()); }
+    write_password(new_password)
+}
+
+#[tauri::command]
+fn write_backup(path: String, content: String, state: tauri::State<AppLock>) -> Result<(), String> {
+    require_unlocked(state)?;
     let target = PathBuf::from(path);
     if target.extension().and_then(|value| value.to_str()) != Some("json") {
         return Err("Backups must use the .json file extension.".into());
@@ -26,7 +105,8 @@ fn write_backup(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn read_backup(path: String) -> Result<String, String> {
+fn read_backup(path: String, state: tauri::State<AppLock>) -> Result<String, String> {
+    require_unlocked(state)?;
     let target = PathBuf::from(path);
     if target.extension().and_then(|value| value.to_str()) != Some("json") {
         return Err("Backups must use the .json file extension.".into());
@@ -41,9 +121,15 @@ fn read_backup(path: String) -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(AppLock(Mutex::new(false)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
-        .invoke_handler(tauri::generate_handler![database_url, write_backup, read_backup])
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                if let Ok(mut unlocked) = window.state::<AppLock>().0.lock() { *unlocked = false; }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![database_url, write_backup, read_backup, password_status, setup_password, unlock_app, lock_app, require_unlocked, change_password])
         .run(tauri::generate_context!())
         .expect("error while running QianLai");
 }

@@ -52,6 +52,7 @@
   .button-ghost { @apply text-muted hover:bg-[#f0f0eb] hover:text-ink; }
   .button-danger { @apply bg-[#b94a48] text-white hover:bg-[#9f3e3c]; }
   .stats-grid { @apply grid grid-cols-2 gap-3 xl:grid-cols-4; }
+  .stats-grid.three { @apply xl:grid-cols-3; }
   .stat-card { @apply min-w-0 rounded-2xl border border-line/90 bg-surface p-4 text-left shadow-soft transition-all hover:-translate-y-0.5 hover:border-[#c9cdc6] hover:shadow-md; }
   .stat-card-accent { @apply border-emerald-600 bg-emerald-700 text-white; }
   .stat-top { @apply flex items-center justify-between text-[11px] font-bold uppercase tracking-[.08em] text-muted; }
@@ -62,6 +63,17 @@
   .section-title { @apply mb-3 flex items-end justify-between; }
   .section-title h2, .panel-header h2 { @apply mt-1 text-lg font-extrabold tracking-[-.025em]; }
   .cashflow-grid { @apply grid grid-cols-3 gap-3; }
+  .investment-overview { @apply grid grid-cols-[minmax(0,.85fr)_minmax(0,1.15fr)] gap-5 p-5; }
+  .investment-summary-metrics { @apply grid grid-cols-1 divide-y divide-line; }
+  .investment-summary-metrics > div { @apply flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0; }
+  .investment-summary-metrics span { @apply text-xs font-semibold text-muted; }
+  .investment-summary-metrics strong { @apply text-base font-extrabold; }
+  .investment-account-list { @apply divide-y divide-line border-l border-line pl-5; }
+  .investment-account-list button { @apply grid w-full grid-cols-[minmax(0,1fr)_auto_16px] items-center gap-3 py-2.5 text-left first:pt-0 last:pb-0; }
+  .investment-account-list button > span { @apply flex min-w-0 flex-col; }
+  .investment-account-list button > span:nth-child(2) { @apply items-end; }
+  .investment-account-list strong { @apply truncate text-xs font-extrabold; }
+  .investment-account-list small { @apply mt-0.5 text-[10px] text-muted; }
   .flow-card { @apply flex items-center gap-3.5 p-4; }
   .flow-card .flow-icon { @apply grid h-9 w-9 shrink-0 place-items-center rounded-xl; }
   .flow-card > div { @apply flex min-w-0 flex-col gap-1; }
@@ -75,8 +87,24 @@
   .dashboard-grid { @apply grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] gap-4; }
   .panel { @apply min-h-[340px] overflow-hidden p-5; }
   .panel-header { @apply mb-4 flex items-start justify-between gap-4; }
+  .recent-header { @apply items-center; }
+  .recent-actions { @apply flex shrink-0 items-center gap-2; }
+  .recent-view { @apply h-9 rounded-full border-0 bg-[#f1f3ee] px-3.5 text-[11px] text-[#4e5a51] shadow-none hover:bg-[#e8eee8] hover:text-emerald-800; }
+  .recent-add { @apply h-9 w-9 rounded-full shadow-none; }
   .panel-total { @apply pt-4 text-sm font-bold; }
   .category-list { @apply space-y-4 pt-1; }
+  .category-manage-toggle { @apply w-full text-left; }
+  .category-manage-toggle > span { @apply flex items-center gap-2; }
+  .category-manager { @apply p-0; }
+  .category-manager-heading { @apply hidden; }
+  .category-create { @apply my-4 grid grid-cols-[120px_minmax(0,1fr)_auto] gap-2; }
+  .category-groups { @apply grid grid-cols-2 gap-4; }
+  .category-groups h4 { @apply mb-2 text-[10px] font-extrabold uppercase tracking-[.08em] text-muted; }
+  .managed-category-list { @apply space-y-1.5; }
+  .managed-category { @apply flex min-h-11 items-center gap-1 rounded-xl border border-line bg-white px-2 py-1.5; }
+  .managed-category > span { @apply mr-auto flex min-w-0 flex-col; }
+  .managed-category strong { @apply truncate text-xs; }
+  .managed-category small { @apply truncate text-[9px] text-muted; }
   .category-line { @apply mb-1.5 flex items-center justify-between gap-4 text-xs; }
   .category-line > span { @apply flex items-center gap-2 font-semibold; }
   .category-line i { @apply h-2 w-2 rounded-full; }
@@ -89,6 +117,7 @@
   .empty-state p { @apply mb-5 mt-1.5 max-w-sm text-xs leading-5 text-muted; }
   .transaction-list { @apply -mx-2; }
   .transaction-row { @apply grid w-full grid-cols-[36px_minmax(0,1fr)_95px_auto_12px] items-center gap-3 rounded-xl px-2 py-2.5 text-left transition-colors hover:bg-[#f5f5f0]; }
+  .transaction-row:disabled { @apply cursor-default hover:bg-transparent; }
   .transaction-icon { @apply grid h-9 w-9 place-items-center rounded-xl; }
   .transaction-icon.expense { @apply bg-[#fbefed] text-[#aa4e47]; }
   .transaction-icon.income { @apply bg-emerald-50 text-emerald-700; }
@@ -98,6 +127,26 @@
   .transaction-copy span { @apply truncate text-[10px] text-muted; }
   .transaction-date { @apply text-right text-[10px] text-muted; }
   .transaction-amount { @apply text-right text-xs font-extrabold; }
+  .transaction-filters { @apply p-4; }
+  .filter-grid { @apply grid grid-cols-3 gap-3; }
+  .filter-grid label { @apply flex flex-col gap-1.5 text-[10px] font-bold uppercase tracking-[.08em] text-muted; }
+  .search-filter { @apply col-span-2; }
+  .filter-summary { @apply mt-3 flex items-center justify-between border-t border-line pt-3 text-xs text-muted; }
+  .transaction-totals { @apply grid grid-cols-1 gap-3; }
+  .transaction-totals.three { @apply grid-cols-3; }
+  .transaction-totals .card { @apply flex items-center justify-between p-4; }
+  .transaction-totals span { @apply text-xs font-semibold text-muted; }
+  .transaction-totals strong { @apply text-base font-extrabold; }
+  .transaction-page-list { @apply p-5; }
+  .transaction-details { @apply divide-y divide-line; }
+  .transaction-details div { @apply flex items-center justify-between gap-4 py-3 text-sm; }
+  .transaction-details dt { @apply text-muted; }
+  .transaction-details dd { @apply flex items-center gap-2 text-right font-bold; }
+  .transaction-details i { @apply h-2.5 w-2.5 rounded-full; }
+  .system-managed-note { @apply mt-4 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900; }
+  .system-managed-note svg { @apply shrink-0; }
+  .system-managed-note strong { @apply text-sm font-extrabold; }
+  .system-managed-note p { @apply mt-1 text-xs leading-5; }
   .row-chevron { @apply text-[#b0b3ad]; }
   .welcome-card { @apply flex items-center gap-5 border-emerald-100 bg-gradient-to-r from-[#fffefa] to-emerald-50 p-6; }
   .welcome-mark { @apply grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-emerald-600 text-white shadow-md; }
@@ -114,7 +163,13 @@
   .account-group-heading p { @apply text-[11px] text-muted; }
   .account-group-heading > strong { @apply text-base font-extrabold; }
   .account-grid { @apply grid grid-cols-2 gap-3 lg:grid-cols-3; }
-  .account-card { @apply flex min-h-[150px] flex-col rounded-2xl border border-line bg-surface p-4 text-left shadow-soft transition-all hover:-translate-y-0.5 hover:border-[#c4c8c1] hover:shadow-md; }
+  .account-card { @apply relative flex min-h-[150px] flex-col rounded-2xl border border-line bg-surface p-4 text-left shadow-soft transition-all hover:-translate-y-0.5 hover:border-[#c4c8c1] hover:shadow-md; }
+  .account-card-colored { @apply border-transparent text-white; }
+  .account-card-colored .account-card-top, .account-card-colored .opening { @apply text-white/75; }
+  .account-card-main { @apply flex min-h-[118px] w-full flex-1 flex-col text-left outline-none; }
+  .account-card-main:focus-visible { @apply rounded-xl ring-4 ring-emerald-200 ring-offset-2 ring-offset-transparent; }
+  .account-card-edit { @apply absolute bottom-3 right-3 flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-2.5 py-1.5 text-[10px] font-bold text-white backdrop-blur-sm transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white; }
+  .account-card .opening { @apply pr-16; }
   .account-card-top { @apply flex items-center justify-between text-muted; }
   .mini-type { @apply text-[9px] font-extrabold uppercase tracking-[.12em]; }
   .account-name { @apply mt-6 truncate text-sm font-bold; }
@@ -160,6 +215,10 @@
   .label { @apply block text-xs font-bold text-[#454b46]; }
   .field-hint { @apply text-[10px] leading-4 text-muted; }
   .field-error { @apply text-[11px] font-semibold text-red-700; }
+  .color-picker { @apply mt-2 flex flex-wrap gap-2; }
+  .color-picker button { @apply grid h-9 w-9 place-items-center rounded-full border-2 border-white text-white shadow-sm outline-none ring-offset-2 focus-visible:ring-2 focus-visible:ring-emerald-500; }
+  .color-picker button.selected { @apply ring-2 ring-ink; }
+  .account-color-preview { @apply mt-3 flex items-center justify-between rounded-xl px-4 py-3 text-sm font-bold text-white shadow-sm; }
   .form-stack { @apply space-y-4; }
   .form-grid { @apply grid grid-cols-2 gap-3; }
   .form-error { @apply rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-semibold text-red-700; }
@@ -167,6 +226,41 @@
   .segment { @apply rounded-lg py-2 text-xs font-bold text-muted transition-colors; }
   .segment-active { @apply bg-white text-ink shadow-sm; }
   .transfer-preview { @apply flex items-center justify-center gap-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700; }
+  .category-picker { @apply relative space-y-1.5; }
+  .category-input-wrap { @apply relative; }
+  .category-input-wrap > svg:first-child { @apply pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-muted; }
+  .category-input-wrap > svg:last-child { @apply pointer-events-none absolute right-3 top-1/2 z-10 -translate-y-1/2 text-muted; }
+  .category-input-wrap .field { @apply pl-9 pr-9; }
+  .category-popover { @apply absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-line bg-white p-1.5 shadow-lift; }
+  .category-popover button { @apply flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold hover:bg-emerald-50 hover:text-emerald-800 focus:bg-emerald-50 focus:outline-none; }
+  .category-popover button.active { @apply bg-emerald-50 text-emerald-800; }
+  .category-popover button.create-category { @apply justify-start border-t border-line text-emerald-700; }
+  .category-popover p { @apply px-3 py-3 text-xs text-muted; }
+  .tng-width { @apply max-w-[1240px]; }
+  .heading-actions { @apply flex items-end gap-3; }
+  .card-switcher { @apply flex gap-2 overflow-x-auto pb-1; }
+  .card-switcher button { @apply flex shrink-0 items-center gap-2 rounded-xl border border-line bg-white px-4 py-2.5 text-xs font-bold text-muted transition-colors hover:border-emerald-300 hover:text-emerald-700; }
+  .card-switcher button.active { @apply border-emerald-600 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-100; }
+  .selected-card-title h2 { @apply mt-1 text-xl font-extrabold tracking-[-.025em]; }
+  .tng-balance-grid { @apply grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-3; }
+  .reported-balance, .calculated-balance { @apply p-5; }
+  .reported-balance { @apply border-emerald-600 bg-emerald-700 text-white; }
+  .reported-balance .stat-top, .reported-balance .stat-hint { @apply text-emerald-100; }
+  .tng-actions { @apply flex min-w-[190px] flex-col gap-2; }
+  .checkpoint-caveat { @apply flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900; }
+  .tng-columns { @apply grid grid-cols-2 gap-4; }
+  .checkpoint-list { @apply divide-y divide-line; }
+  .checkpoint-row { @apply flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0; }
+  .checkpoint-row > div:first-child { @apply flex min-w-0 flex-col gap-1; }
+  .checkpoint-row strong { @apply text-sm font-extrabold; }
+  .checkpoint-row span { @apply text-[10px] text-muted; }
+  .checkpoint-row small { @apply text-[10px] font-semibold leading-4; }
+  .checkpoint-actions { @apply flex shrink-0; }
+  .interval-alerts { @apply space-y-2; }
+  .interval-alert { @apply flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900; }
+  .interval-alert > svg { @apply mt-0.5 shrink-0; }
+  .interval-alert strong { @apply text-sm font-extrabold; }
+  .interval-alert p { @apply mb-2 mt-1 text-xs leading-5; }
   .dialog-overlay { @apply fixed inset-0 z-40 bg-[#17251d]/45 backdrop-blur-[2px]; animation: fade-in 140ms ease-out; }
   .dialog-content { @apply fixed left-1/2 top-1/2 z-50 max-h-[92vh] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-white/60 bg-surface shadow-lift; animation: dialog-in 180ms ease-out; }
   .dialog-header { @apply flex items-start justify-between gap-4 border-b border-line px-5 py-4; }
@@ -189,6 +283,31 @@
   .toast.error { @apply border-red-200 bg-red-50 text-red-700; }
   .toast button { @apply rounded-md p-1 hover:bg-black/5; }
   .app-state { @apply flex min-h-screen flex-col items-center justify-center gap-4 bg-canvas px-6 text-center text-sm text-muted; }
+  .access-shell { @apply min-h-screen bg-canvas; }
+  .access-header { @apply flex h-[72px] items-center justify-between border-b border-line bg-surface px-8; }
+  .access-header .brand { @apply p-0; }
+  .access-local { @apply flex items-center gap-2 rounded-full border border-line bg-[#fafaf7] px-3 py-1.5 text-[11px] font-bold text-muted; }
+  .access-main { @apply mx-auto grid min-h-[calc(100vh-72px)] max-w-[1040px] grid-cols-[minmax(0,1fr)_420px] items-center gap-24 px-10 py-14; }
+  .access-intro { @apply max-w-[470px]; }
+  .access-intro h1 { @apply mt-3 text-[46px] font-extrabold leading-[1.08] tracking-[-.055em] text-ink; }
+  .access-intro > p:last-of-type { @apply mt-5 text-[15px] leading-7 text-muted; }
+  .access-intro ul { @apply mt-8 space-y-3; }
+  .access-intro li { @apply flex items-center gap-3 text-xs font-bold text-[#525852]; }
+  .access-intro li::before { content: ""; @apply h-1.5 w-1.5 rounded-full bg-emerald-600 ring-4 ring-emerald-50; }
+  .unlock-card { @apply w-full rounded-3xl border border-line bg-surface p-8 shadow-lift; }
+  .unlock-copy { @apply pb-6; }
+  .unlock-copy h2 { @apply mt-1.5 text-2xl font-extrabold tracking-[-.035em] text-ink; }
+  .unlock-copy > p:last-child { @apply mt-2 text-[13px] leading-5 text-muted; }
+  .unlock-fields { @apply space-y-4; }
+  .unlock-input { @apply h-12 rounded-xl bg-[#fbfbf8] text-base; }
+  .unlock-submit { @apply mt-5 h-12 w-full text-sm; }
+  .unlock-note { @apply mt-4 text-center text-[10px] leading-4 text-muted; }
+  .access-loading { @apply flex min-h-[calc(100vh-72px)] flex-col items-center justify-center gap-3 text-xs text-muted; }
+  .password-field { @apply relative; }
+  .password-field .field { @apply pr-11; }
+  .password-field input::-ms-reveal, .password-field input::-ms-clear { display: none; }
+  .password-field input::-webkit-credentials-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; }
+  .password-field button { @apply absolute right-1 top-1 grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-[#f0f0eb] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500; }
   .app-state h1 { @apply text-xl font-extrabold text-ink; }
   .app-state p { @apply max-w-lg; }
   .spinner { @apply h-5 w-5 animate-spin rounded-full border-2 border-emerald-100 border-t-emerald-600; }
@@ -200,6 +319,7 @@
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
 @media (max-width: 1050px) {
+  .access-main { gap: 48px; }
   .sidebar { width: 78px; align-items: center; padding-left: 10px; padding-right: 10px; }
   .sidebar .brand > div:last-child, .sidebar nav span, .private-note > div, .add-transaction span { display: none; }
   .sidebar .brand { padding: 0; }
@@ -212,12 +332,20 @@
 }
 
 @media (max-width: 760px) {
+  .access-header { @apply h-[64px] px-4; }
+  .access-local { @apply border-0 bg-transparent px-0; }
+  .access-main { @apply min-h-[calc(100vh-64px)] grid-cols-1 gap-8 px-5 py-9; }
+  .access-intro { @apply mx-auto w-full max-w-[420px]; }
+  .access-intro h1 { @apply text-[34px]; }
+  .access-intro > p:last-of-type { @apply mt-3 text-sm leading-6; }
+  .access-intro ul { @apply hidden; }
+  .unlock-card { @apply mx-auto max-w-[420px] p-6; }
   .sidebar { display: none; }
   .main-content { margin-left: 0; padding: 72px 16px 86px; }
   .mobile-header { @apply fixed inset-x-0 top-0 z-20 flex h-60 items-center justify-between border-b border-line bg-[#f9f8f4]/95 px-4 backdrop-blur; height: 60px; }
   .mobile-header .brand { padding: 0; }
   .mobile-header .brand-mark { width: 32px; height: 32px; }
-  .mobile-nav { @apply fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 border-t border-line bg-[#fffefa]/95 px-3 pb-2 pt-1.5 backdrop-blur; }
+  .mobile-nav { @apply fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-[#fffefa]/95 px-3 pb-2 pt-1.5 backdrop-blur; }
   .mobile-nav button { @apply flex flex-col items-center gap-1 rounded-lg py-1.5 text-[9px] font-bold text-muted; }
   .mobile-nav button.active { @apply text-emerald-700; }
   .page-heading h1 { font-size: 28px; }
@@ -236,6 +364,16 @@
   .welcome-card .button { margin-left: 0; }
   .filter-tabs { width: 100%; overflow-x: auto; }
   .filter-tabs button { white-space: nowrap; }
+  .form-grid { grid-template-columns: 1fr; }
+  .filter-grid, .category-groups { grid-template-columns: 1fr; }
+  .search-filter { grid-column: auto; }
+  .transaction-totals.three { grid-template-columns: 1fr; }
+  .category-create { grid-template-columns: 1fr; }
+  .tng-balance-grid, .tng-columns { grid-template-columns: 1fr; }
+  .tng-actions { display: grid; grid-template-columns: 1fr; }
+  .investment-overview { grid-template-columns: 1fr; }
+  .investment-account-list { border-left: 0; border-top: 1px solid #dedfd8; padding-left: 0; padding-top: 16px; }
+  .heading-actions { width: 100%; align-items: stretch; flex-direction: column; }
 }
 
 @media (prefers-reduced-motion: reduce) {

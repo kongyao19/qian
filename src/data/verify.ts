@@ -1,0 +1,208 @@
+import { accountDialogType, defaultCashAccountId, selectableCategories, standardTransactionAccounts, transactionCategoryOnOpen } from "../components/forms";
+import { filterTransactions, transactionTotals } from "../components/views";
+import { applyMoneyKey, parseMoneyPaste } from "../components/ui";
+import { parseMoney } from "../lib/utils";
+import { createBackup, parseBackup } from "./backup";
+import { changePassword, initializeAppLock, requireUnlocked, setupPassword, unlockApp } from "./auth";
+import { accountBalance, balancesByAccount, investmentMoneyIn, monthTotals } from "./calculations";
+import { BrowserStore } from "./store";
+import { analyzeTng } from "./tng";
+import type { Account, FinanceTransaction, Snapshot, Valuation } from "./types";
+import { validateTransaction } from "./validation";
+
+let checks = 0;
+function equal(actual: unknown, expected: unknown, label: string) {
+  checks += 1;
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${label}: expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+}
+function ok(value: unknown, label: string) { checks += 1; if (!value) throw new Error(`${label}: expected a truthy value`); }
+function throws(work: () => void, phrase: string, label: string) {
+  checks += 1;
+  try { work(); } catch (error) { if (error instanceof Error && error.message.includes(phrase)) return; throw new Error(`${label}: wrong error ${String(error)}`); }
+  throw new Error(`${label}: expected an error`);
+}
+async function rejects(work: () => Promise<unknown>, phrase: string, label: string) {
+  checks += 1;
+  try { await work(); } catch (error) { if (error instanceof Error && error.message.includes(phrase)) return; throw new Error(`${label}: wrong error ${String(error)}`); }
+  throw new Error(`${label}: expected a rejection`);
+}
+
+equal(parseMoney("12.34"), 1234, "money uses minor units");
+equal(parseMoney("1.234"), null, "money rejects excess precision");
+let typed = "";
+typed = applyMoneyKey(typed, "1"); equal(typed, "0.01", "first digit enters cents");
+typed = applyMoneyKey(typed, "2"); equal(typed, "0.12", "second digit shifts cents");
+typed = applyMoneyKey(typed, "3"); equal(typed, "1.23", "third digit shifts into ringgit");
+equal(applyMoneyKey("1.23", "Backspace"), "0.12", "backspace shifts right");
+equal(applyMoneyKey("1.23", "7", true), "0.07", "selection is replaced");
+equal(applyMoneyKey("1.23", "Delete"), "", "delete clears");
+equal(parseMoneyPaste("12.34"), "12.34", "valid paste is exact");
+equal(parseMoneyPaste("12.345"), null, "paste rejects excess precision");
+equal(parseMoneyPaste("12x34"), null, "paste rejects malformed amount");
+equal(accountDialogType(null, "investment"), "investment", "investment location defaults new account type");
+equal(accountDialogType(null, "liquid"), "liquid", "general location defaults new account to liquid cash");
+equal(transactionCategoryOnOpen(null), "", "new transaction starts without a category selection");
+
+const createdAt = "2026-01-01T00:00:00.000Z";
+const liquid = (id: string, openingBalance: number): Account => ({ id, name: id, type: "liquid", openingBalance, color: "#166534", createdAt, updatedAt: createdAt });
+const transaction = (input: Partial<FinanceTransaction> & Pick<FinanceTransaction, "id" | "kind" | "amount" | "accountId" | "date">): FinanceTransaction => ({
+  destinationAccountId: null, category: input.kind === "transfer" ? null : "Food", effectiveAt: null, description: null,
+  systemManaged: false, tngCheckpointId: null, intervalStart: null, intervalEnd: null, createdAt, updatedAt: createdAt, ...input,
+});
+const a = liquid("a", 100_00); const b = liquid("b", 20_00);
+const ledger = [
+  transaction({ id: "income", kind: "income", amount: 50_00, accountId: "a", date: "2026-01-02", category: "Salary" }),
+  transaction({ id: "expense", kind: "expense", amount: 12_34, accountId: "a", date: "2026-01-03" }),
+  transaction({ id: "transfer", kind: "transfer", amount: 25_00, accountId: "a", destinationAccountId: "b", date: "2026-01-04" }),
+];
+const snapshot: Snapshot = {
+  accounts: [a, b], transactions: ledger, valuations: [], tngCards: [], tngCheckpoints: [],
+  categories: [{ id: "food", name: "Food", kind: "expense", hidden: false, createdAt }, { id: "salary", name: "Salary", kind: "income", hidden: false, createdAt }],
+  settings: { currency: "MYR", lastAccountId: "a" },
+};
+equal(balancesByAccount(snapshot), { a: 112_66, b: 45_00 }, "transfer affects both accounts once");
+equal(monthTotals(snapshot, "2026-01").expenses, 12_34, "transfers stay out of spending");
+const filteredLedger = filterTransactions(ledger.map((item, index) => ({ ...item, description: ["Payday", "Lunch cafe", "Move savings"][index] })), { mode: "all", from: "2026-01-01", to: "2026-01-31", accountId: "a", category: "Food", query: "lunch", kind: "expense" });
+equal(filteredLedger.map((item) => item.id), ["expense"], "combined transaction filters narrow date, account, category, type and description");
+equal(transactionTotals(ledger), { income: 50_00, expense: 12_34, transfer: 25_00 }, "transaction totals keep income, expenses and transfers separate");
+equal(accountBalance(a, [{ ...ledger[1], amount: 4_00 }], []), 96_00, "editing replaces the prior effect");
+const investment: Account = { ...liquid("fund", 100_00), type: "investment" };
+equal(accountDialogType(investment, "liquid"), "investment", "editing preserves the saved account type");
+const valuation: Valuation = { id: "v", accountId: "fund", value: 140_00, date: "2026-03-10", note: null, createdAt: "2026-03-10T10:00:00.000Z" };
+equal(accountBalance(investment, [transaction({ id: "after", kind: "expense", amount: 5_00, accountId: "fund", date: "2026-03-11" })], [valuation]), 135_00, "valuation remains absolute");
+const investmentSnapshot: Snapshot = { ...snapshot, accounts: [a, investment], transactions: [
+  transaction({ id: "invest", kind: "transfer", amount: 25_00, accountId: "a", destinationAccountId: "fund", date: "2026-03-01" }),
+  transaction({ id: "withdraw", kind: "transfer", amount: 5_00, accountId: "fund", destinationAccountId: "a", date: "2026-03-02" }),
+] };
+equal(investmentMoneyIn(investmentSnapshot, "fund"), 120_00, "investment money invested tracks opening capital plus net cash transfers");
+equal(monthTotals(investmentSnapshot, "2026-03").expenses, 0, "investment movements do not count as spending");
+equal(standardTransactionAccounts(investmentSnapshot).map((item) => item.id), ["a"], "cash transaction choices exclude investments");
+equal(defaultCashAccountId([{ ...a, name: "TNG eWallet" }, b], "expense"), "a", "cash transactions default to TNG eWallet");
+equal(defaultCashAccountId([a, b], "expense"), "", "cash transactions stay empty when TNG eWallet is absent");
+equal(defaultCashAccountId([{ ...a, name: "TNG eWallet" }, b], "transfer"), "", "transfers do not default the source account");
+throws(() => validateTransaction({ kind: "expense", amount: 0, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-01", effectiveAt: null, description: null }, new Set(["a"])), "greater than zero", "zero amount validation");
+
+const saved = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", { value: {
+  getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value), removeItem: (key: string) => saved.delete(key),
+}, configurable: true });
+await setupPassword("1");
+equal(await initializeAppLock(), true, "reopening detects the configured password and relocks the app");
+await rejects(requireUnlocked, "locked", "financial data boundary rejects access while locked");
+await rejects(() => unlockApp("wrong-password"), "Incorrect", "incorrect password is rejected");
+await unlockApp("1");
+await changePassword("1", "2");
+await initializeAppLock();
+await rejects(() => unlockApp("1"), "Incorrect", "old password stops working after a change");
+await unlockApp("2");
+const store = new BrowserStore(); await store.initialize();
+let state = await store.getSnapshot();
+equal(state.categories.filter((item) => item.kind === "expense" && !item.hidden).map((item) => item.name), ["Breakfast", "Lunch", "Dinner", "Supper", "Food", "Parking", "Badminton"], "all default expense categories are available");
+equal(selectableCategories([...state.categories].reverse(), "expense").map((item) => item.name), ["Breakfast", "Lunch", "Dinner", "Supper", "Food", "Parking", "Badminton"], "expense picker keeps the intended category order");
+const wallet = await store.createAccount({ name: "E-wallet", type: "liquid", openingBalance: 500_00, color: "#166534" });
+await rejects(() => store.createValuation({ accountId: wallet.id, value: 500_00, date: "2026-09-04", note: null }), "only for investments", "liquid cash cannot receive new valuation updates");
+const fund = await store.createAccount({ name: "Index fund", type: "investment", openingBalance: 10_00, color: "#1d4ed8" });
+await rejects(() => store.createTransaction({ kind: "expense", amount: 1_00, accountId: fund.id, destinationAccountId: null, category: "Food", date: "2026-09-04", effectiveAt: null, description: null }), "Invest or Withdraw", "investment accounts reject cash spending categories");
+await store.configureTng({ cardName: "Family TNG Card", baseline: { reportedBalance: 100_00, effectiveAt: "2026-09-04T10:00:00" } });
+state = await store.getSnapshot(); const firstCard = state.tngCards[0]; const cardId = firstCard.accountId;
+equal(state.accounts.find((item) => item.id === cardId)?.name, "Family TNG Card", "TNG setup creates its own named card ledger");
+const editableTngAccount = state.accounts.find((item) => item.id === cardId)!;
+await store.updateAccount(cardId, { name: "Family travel card", type: "liquid", openingBalance: editableTngAccount.openingBalance, color: "#5b21b6" });
+equal((await store.getSnapshot()).accounts.find((item) => item.id === cardId)?.color, "#5b21b6", "TNG card name and color remain editable");
+await rejects(() => store.updateAccount(cardId, { ...editableTngAccount, openingBalance: editableTngAccount.openingBalance + 1 }), "checkpoints", "TNG opening balance corrections stay checkpoint-managed");
+await store.createTransaction({ kind: "transfer", amount: 20_00, accountId: wallet.id, destinationAccountId: cardId, category: null, date: "2026-09-04", effectiveAt: "2026-09-04T11:00:00", description: "Reload" });
+await store.createTransaction({ kind: "expense", amount: 15_00, accountId: cardId, destinationAccountId: null, category: "Food", date: "2026-09-04", effectiveAt: "2026-09-04T12:00:00", description: "My lunch" });
+const firstCheckpoint = await store.createTngCheckpoint(firstCard.id, { reportedBalance: 60_00, effectiveAt: "2026-09-04T13:00:00" });
+state = await store.getSnapshot();
+equal(state.transactions.filter((item) => item.systemManaged).map((item) => item.amount), [45_00], "reload is an inflow and inferred family usage is exact");
+equal(monthTotals(state, "2026-09").expenses, 60_00, "reload is excluded while personal and family spending are included");
+equal(balancesByAccount(state)[cardId], 60_00, "card calculated balance reaches reported balance");
+equal(Object.values(balancesByAccount(state)).reduce((sum, value) => sum + value, 0), 550_00, "reload does not double count dashboard assets");
+const datedExpense = await store.createTransaction({ kind: "expense", amount: 1_00, accountId: wallet.id, destinationAccountId: null, category: "Food", date: "2026-09-05", effectiveAt: null, description: "Date only" });
+equal(datedExpense.effectiveAt, null, "ordinary transactions persist with a date and no time");
+
+const backdated = await store.createTransaction({ kind: "expense", amount: 5_00, accountId: cardId, destinationAccountId: null, category: "Food", date: "2026-09-04", effectiveAt: "2026-09-04T12:30:00", description: "Backdated personal" });
+state = await store.getSnapshot();
+equal(state.transactions.filter((item) => item.systemManaged).map((item) => item.amount), [40_00], "backdated personal expense updates linked family expense");
+equal(state.transactions.filter((item) => item.tngCheckpointId === firstCheckpoint.id).length, 1, "recalculation never duplicates generated expense");
+
+const secondCheckpoint = await store.createTngCheckpoint(firstCard.id, { reportedBalance: 50_00, effectiveAt: "2026-09-04T14:00:00" });
+state = await store.getSnapshot();
+equal(state.transactions.filter((item) => item.systemManaged).length, 2, "same-day repeated checkpoint creates one expense per interval");
+equal(analyzeTng(state).map((item) => item.familySpending), [40_00, 10_00], "same-day boundaries are deterministic");
+const ambiguousState = structuredClone(state);
+ambiguousState.transactions.find((item) => item.id === backdated.id)!.effectiveAt = null;
+equal(analyzeTng(ambiguousState).some((item) => item.status === "ambiguous"), true, "date-only movement on checkpoint day requires explicit placement");
+await store.updateTngCheckpoint(secondCheckpoint.id, { reportedBalance: 52_00, effectiveAt: "2026-09-04T14:00:00" });
+equal(analyzeTng(await store.getSnapshot())[1].familySpending, 8_00, "checkpoint correction updates the affected interval");
+await store.updateTngCheckpoint(secondCheckpoint.id, { reportedBalance: 50_00, effectiveAt: "2026-09-04T14:00:00" });
+await store.deleteTngCheckpoint(firstCheckpoint.id);
+state = await store.getSnapshot();
+equal(state.transactions.filter((item) => item.systemManaged).length, 1, "checkpoint deletion removes obsolete generated expense");
+equal(analyzeTng(state)[0].familySpending, 50_00, "checkpoint deletion recomputes the joined interval");
+
+await store.updateTransaction(backdated.id, { kind: "expense", amount: 200_00, accountId: cardId, destinationAccountId: null, category: "Food", date: "2026-09-04", effectiveAt: "2026-09-04T12:30:00", description: "Corrected personal expense" });
+state = await store.getSnapshot();
+equal(analyzeTng(state)[0].status, "invalid", "backdated correction can flag an invalid interval");
+equal(state.transactions.filter((item) => item.systemManaged).length, 0, "invalid interval is not presented as reconciled spending");
+await rejects(() => store.createTngCheckpoint(firstCard.id, { reportedBalance: 200_00, effectiveAt: "2026-09-04T15:00:00" }), "higher", "negative inferred spending rejects a new checkpoint");
+equal((await store.getSnapshot()).tngCheckpoints.length, 2, "rejected checkpoint is not persisted");
+
+await store.configureTng({ cardName: "Second TNG Card", baseline: { reportedBalance: 30_00, effectiveAt: "2026-09-04T10:00:00" } });
+state = await store.getSnapshot(); const secondCard = state.tngCards[1];
+await store.createTngCheckpoint(secondCard.id, { reportedBalance: 25_00, effectiveAt: "2026-09-04T14:00:00" });
+state = await store.getSnapshot();
+equal(state.tngCards.length, 2, "multiple TNG cards are stored independently");
+equal(analyzeTng(state).filter((item) => item.checkpoint.cardId === secondCard.id)[0].familySpending, 5_00, "second card reconciles independently at the same checkpoint time");
+ok(state.accounts.some((item) => item.id === secondCard.accountId && item.type === "liquid"), "each TNG card remains manageable as liquid cash");
+
+await rejects(() => store.createCategory({ name: " food ", kind: "expense" }), "already exists", "categories prevent case-insensitive duplicates");
+await rejects(() => store.createCategory({ name: "Others", kind: "expense" }), "specific", "generic category cannot be recreated");
+const dining = await store.createCategory({ name: "  Dining out  ", kind: "expense" });
+equal(dining.name, "Dining out", "inline category creation trims names");
+const diningTransaction = await store.createTransaction({ kind: "expense", amount: 12_00, accountId: wallet.id, destinationAccountId: null, category: dining.name, date: "2026-09-04", effectiveAt: null, description: "Dinner out" });
+await store.updateCategory(dining.id, { name: "Restaurants", kind: "expense" });
+state = await store.getSnapshot();
+equal(state.transactions.find((item) => item.id === diningTransaction.id)?.category, "Restaurants", "category rename by stable ID preserves historical references");
+await store.setCategoryArchived(dining.id, true); state = await store.getSnapshot();
+equal(selectableCategories(state.categories, "expense").some((item) => item.id === dining.id), false, "archived categories are hidden from new transaction choices");
+await store.setCategoryArchived(dining.id, false); state = await store.getSnapshot();
+equal(selectableCategories(state.categories, "expense").some((item) => item.id === dining.id), true, "archived categories can be restored");
+const unused = await store.createCategory({ name: "Temporary", kind: "income" }); await store.deleteCategory(unused.id);
+equal((await store.getSnapshot()).categories.some((item) => item.id === unused.id), false, "unused categories can be removed");
+const family = (await store.getSnapshot()).categories.find((item) => item.name === "Family usage")!;
+equal(family.hidden, false, "system-managed Family usage category remains unarchived");
+await rejects(() => store.setCategoryArchived(family.id, true), "TNG Card", "system-managed TNG category cannot be archived manually");
+const restarted = new BrowserStore(); await restarted.initialize();
+state = await restarted.getSnapshot();
+ok(state.categories.some((item) => item.name === "Restaurants"), "renamed category persists after restart");
+ok(state.tngCards.length === 2 && state.tngCheckpoints.length === 4, "multiple TNG cards and checkpoints persist after restart");
+
+equal(parseBackup(JSON.stringify(createBackup(state))).data, state, "version 5 backup round-trip includes all data");
+const oldCardAccount = state.accounts.find((item) => item.id === secondCard.accountId)!;
+const version2 = {
+  format: "qianlai-backup", version: 2, exportedAt: createdAt,
+  data: {
+    accounts: [oldCardAccount],
+    transactions: state.transactions.filter((item) => item.accountId === secondCard.accountId),
+    valuations: [], categories: state.categories,
+    tngCard: { accountId: secondCard.accountId, createdAt: secondCard.createdAt, updatedAt: secondCard.updatedAt },
+    tngCheckpoints: state.tngCheckpoints.filter((item) => item.cardId === secondCard.id).map(({ cardId: _cardId, ...item }) => item),
+    settings: { currency: "MYR", lastAccountId: null },
+  },
+};
+const migratedCardBackup = parseBackup(JSON.stringify(version2));
+equal(migratedCardBackup.data.tngCards.length, 1, "single-card version 2 backup migrates to multi-card storage");
+ok(migratedCardBackup.data.tngCheckpoints.every((item) => item.cardId === migratedCardBackup.data.tngCards[0].id), "migrated checkpoints remain attached to their card");
+const restoreTarget = new BrowserStore(); await restoreTarget.initialize();
+await restoreTarget.restore(createBackup(state));
+equal(await restoreTarget.getSnapshot(), state, "complete restore retains categories and TNG reconciliation data");
+const legacy = { format: "qianlai-backup", version: 1, exportedAt: createdAt, data: { accounts: [a], transactions: [transaction({ id: "old", kind: "expense", amount: 100, accountId: "a", date: "2026-01-01", category: "Others" })].map(({ effectiveAt: _e, systemManaged: _s, tngCheckpointId: _t, intervalStart: _i, intervalEnd: _n, ...item }) => item), valuations: [], settings: { currency: "MYR", lastAccountId: null } } };
+const migrated = parseBackup(JSON.stringify(legacy));
+equal(migrated.version, 5, "version 1 backup migrates non-destructively");
+equal(migrated.data.categories.find((item) => item.name === "Others")?.hidden, true, "historical generic category is retained but hidden");
+ok(!migrated.data.categories.some((item) => item.name === "Other"), "unused generic category is not seeded");
+const version3WithOther = { ...createBackup(state), version: 3, data: { ...state, accounts: state.accounts.map((item, index) => index === 0 ? { ...item, type: "other" } : item) } };
+equal(parseBackup(JSON.stringify(version3WithOther)).data.accounts[0].type, "investment", "version 3 other assets migrate into investments");
+
+console.log(`QianLai verification passed: ${checks} focused checks.`);

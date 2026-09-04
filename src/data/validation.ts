@@ -1,0 +1,204 @@
+import {
+  ACCOUNT_TYPES,
+  ACCOUNT_COLORS,
+  DEFAULT_EXPENSE_CATEGORIES,
+  FAMILY_USAGE_CATEGORY,
+  TRANSACTION_KINDS,
+  type AccountInput,
+  type Category,
+  type CategoryInput,
+  type FinanceTransaction,
+  type QianLaiBackup,
+  type Snapshot,
+  type TngCheckpointInput,
+  type TransactionInput,
+  type ValuationInput,
+} from "./types";
+
+const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+const dateTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/;
+const genericCategoryPattern = /^others?$/i;
+
+export function validateAccount(input: AccountInput): void {
+  if (!input.name.trim()) throw new Error("Account name is required.");
+  if (!ACCOUNT_TYPES.includes(input.type)) throw new Error("Choose a valid account type.");
+  if (!ACCOUNT_COLORS.includes(input.color as (typeof ACCOUNT_COLORS)[number])) throw new Error("Choose a valid account color.");
+  if (!Number.isSafeInteger(input.openingBalance) || input.openingBalance < 0) {
+    throw new Error("Opening balance must be zero or more.");
+  }
+}
+
+export function validateCategory(input: CategoryInput): void {
+  if (!input.name.trim()) throw new Error("Category name is required.");
+  if (input.name.trim().length > 50) throw new Error("Category names can contain at most 50 characters.");
+  if (input.kind !== "expense" && input.kind !== "income") throw new Error("Choose a valid category type.");
+}
+
+export function validateTransaction(input: TransactionInput, accountIds: Set<string>): void {
+  if (!TRANSACTION_KINDS.includes(input.kind)) throw new Error("Choose a valid transaction type.");
+  if (!Number.isSafeInteger(input.amount) || input.amount <= 0) throw new Error("Amount must be greater than zero.");
+  if (!accountIds.has(input.accountId)) throw new Error("Choose a valid account.");
+  if (!datePattern.test(input.date)) throw new Error("Choose a valid date.");
+  if (input.effectiveAt !== null && !dateTimePattern.test(input.effectiveAt)) throw new Error("Choose a valid effective date and time.");
+  if (input.effectiveAt && !input.effectiveAt.startsWith(input.date)) throw new Error("The reporting date must match the effective time.");
+  if (input.kind === "transfer") {
+    if (!input.destinationAccountId || !accountIds.has(input.destinationAccountId)) {
+      throw new Error("Choose a valid destination account.");
+    }
+    if (input.accountId === input.destinationAccountId) throw new Error("Transfer accounts must be different.");
+  } else if (!input.category?.trim()) {
+    throw new Error("Category is required.");
+  }
+}
+
+export function validateValuation(input: ValuationInput, accountIds: Set<string>): void {
+  if (!accountIds.has(input.accountId)) throw new Error("Choose a valid account.");
+  if (!Number.isSafeInteger(input.value) || input.value < 0) throw new Error("Value must be zero or more.");
+  if (!datePattern.test(input.date)) throw new Error("Choose a valid date.");
+}
+
+export function validateTngCheckpoint(input: TngCheckpointInput): void {
+  if (!Number.isSafeInteger(input.reportedBalance) || input.reportedBalance < 0) {
+    throw new Error("Reported balance must be zero or more.");
+  }
+  if (!dateTimePattern.test(input.effectiveAt)) throw new Error("Choose a valid balance date and time.");
+}
+
+function legacyCategory(id: string, name: string, kind: "expense" | "income", createdAt: string): Category {
+  return { id, name, kind, hidden: genericCategoryPattern.test(name), createdAt };
+}
+
+export function upgradeBackup(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  const candidate = structuredClone(value) as Record<string, any>;
+  if (candidate.format !== "qianlai-backup" || !candidate.data) return candidate;
+  const data = candidate.data;
+  const createdAt = candidate.exportedAt || new Date().toISOString();
+  if (candidate.version === 1) {
+    data.transactions = (data.transactions || []).map((item: FinanceTransaction) => ({
+      ...item, effectiveAt: null, systemManaged: false, tngCheckpointId: null, intervalStart: null, intervalEnd: null,
+    }));
+    const categories: Category[] = [];
+    const seen = new Set<string>();
+    function add(name: string, kind: "expense" | "income") {
+      const trimmed = name.trim(); const key = `${kind}:${trimmed.toLocaleLowerCase()}`;
+      if (!trimmed || seen.has(key)) return;
+      seen.add(key); categories.push(legacyCategory(`cat_migrated_${categories.length + 1}`, trimmed, kind, createdAt));
+    }
+    DEFAULT_EXPENSE_CATEGORIES.forEach((name) => add(name, "expense"));
+    for (const item of data.transactions as FinanceTransaction[]) {
+      if (item.kind === "expense" && item.category) add(item.category, "expense");
+      if (item.kind === "income" && item.category) add(item.category, "income");
+    }
+    data.categories = categories; data.tngCard = null; data.tngCheckpoints = []; candidate.version = 2;
+  }
+  if (candidate.version === 2) {
+    const oldCard = data.tngCard;
+    const cardId = oldCard ? `tng_migrated_${oldCard.accountId}` : null;
+    data.tngCards = oldCard ? [{ id: cardId, accountId: oldCard.accountId, createdAt: oldCard.createdAt, updatedAt: oldCard.updatedAt }] : [];
+    data.tngCheckpoints = (data.tngCheckpoints || []).map((item: Record<string, unknown>) => ({ ...item, cardId }));
+    delete data.tngCard; candidate.version = 3;
+  }
+  if (candidate.version === 3) {
+    data.accounts = (data.accounts || []).map((account: Record<string, unknown>) => ({
+      ...account,
+      type: account.type === "other" ? "investment" : account.type,
+    }));
+    candidate.version = 4;
+  }
+  if (candidate.version === 4) {
+    data.accounts = (data.accounts || []).map((account: Record<string, unknown>) => ({ ...account, color: "#166534" }));
+    candidate.version = 5;
+  }
+  return candidate;
+}
+
+export function validateBackup(value: unknown): QianLaiBackup {
+  const upgraded = upgradeBackup(value);
+  if (!upgraded || typeof upgraded !== "object") throw new Error("This file is not a QianLai backup.");
+  const backup = upgraded as QianLaiBackup;
+  if (backup.format !== "qianlai-backup" || backup.version !== 5 || !backup.data) {
+    throw new Error("This backup format is not supported.");
+  }
+  const data = backup.data as Snapshot;
+  if (!Array.isArray(data.accounts) || !Array.isArray(data.transactions) || !Array.isArray(data.valuations)
+      || !Array.isArray(data.categories) || !Array.isArray(data.tngCards) || !Array.isArray(data.tngCheckpoints)) {
+    throw new Error("The backup is incomplete.");
+  }
+  const accountIds = new Set<string>();
+  for (const account of data.accounts) {
+    if (!account.id || accountIds.has(account.id)) throw new Error("The backup contains duplicate account IDs.");
+    if (typeof account.createdAt !== "string" || typeof account.updatedAt !== "string") throw new Error("The backup has invalid account timestamps.");
+    validateAccount(account);
+    accountIds.add(account.id);
+  }
+  const categoryIds = new Set<string>();
+  const categoryNames = new Set<string>();
+  for (const category of data.categories) {
+    validateCategory(category);
+    const key = `${category.kind}:${category.name.trim().toLocaleLowerCase()}`;
+    if (!category.id || categoryIds.has(category.id) || categoryNames.has(key)) throw new Error("The backup contains duplicate categories.");
+    if (typeof category.hidden !== "boolean" || typeof category.createdAt !== "string") throw new Error("The backup has invalid category data.");
+    categoryIds.add(category.id); categoryNames.add(key);
+  }
+  const cardIds = new Set<string>();
+  for (const card of data.tngCards) {
+    const account = data.accounts.find((item) => item.id === card.accountId);
+    if (!card.id || cardIds.has(card.id) || !account || account.type !== "liquid") throw new Error("The backup has an invalid TNG card.");
+    if (data.tngCards.some((item) => item.id !== card.id && item.accountId === card.accountId)) throw new Error("A liquid account cannot belong to multiple TNG cards.");
+    if (typeof card.createdAt !== "string" || typeof card.updatedAt !== "string") throw new Error("The backup has invalid TNG card timestamps.");
+    cardIds.add(card.id);
+  }
+  const checkpointIds = new Set<string>();
+  const checkpointTimes = new Set<string>();
+  for (const checkpoint of data.tngCheckpoints) {
+    validateTngCheckpoint(checkpoint);
+    const timeKey = `${checkpoint.cardId}:${checkpoint.effectiveAt}`;
+    if (!checkpoint.id || checkpointIds.has(checkpoint.id) || !cardIds.has(checkpoint.cardId) || checkpointTimes.has(timeKey)) {
+      throw new Error("The backup contains duplicate TNG checkpoints.");
+    }
+    if (typeof checkpoint.createdAt !== "string" || typeof checkpoint.updatedAt !== "string") throw new Error("The backup has invalid checkpoint timestamps.");
+    checkpointIds.add(checkpoint.id); checkpointTimes.add(timeKey);
+  }
+  for (const card of data.tngCards) if (!data.tngCheckpoints.some((item) => item.cardId === card.id)) throw new Error("Each TNG card needs a baseline checkpoint.");
+
+  const transactionIds = new Set<string>();
+  const generatedCheckpoints = new Set<string>();
+  for (const transaction of data.transactions) {
+    if (!transaction.id || transactionIds.has(transaction.id)) throw new Error("The backup contains duplicate transaction IDs.");
+    validateTransaction(transaction, accountIds);
+    if (typeof transaction.systemManaged !== "boolean" || typeof transaction.createdAt !== "string" || typeof transaction.updatedAt !== "string") {
+      throw new Error("The backup has invalid transaction metadata.");
+    }
+    if (transaction.kind !== "transfer") {
+      const key = `${transaction.kind}:${transaction.category!.trim().toLocaleLowerCase()}`;
+      if (!categoryNames.has(key)) throw new Error("The backup transaction refers to a missing category.");
+    }
+    if (transaction.systemManaged) {
+      const checkpoint = data.tngCheckpoints.find((item) => item.id === transaction.tngCheckpointId);
+      const card = checkpoint ? data.tngCards.find((item) => item.id === checkpoint.cardId) : null;
+      if (!card || transaction.accountId !== card.accountId || transaction.kind !== "expense"
+          || transaction.category !== FAMILY_USAGE_CATEGORY || !transaction.tngCheckpointId
+          || !checkpointIds.has(transaction.tngCheckpointId) || generatedCheckpoints.has(transaction.tngCheckpointId)
+          || !transaction.intervalStart || !transaction.intervalEnd) {
+        throw new Error("The backup has an invalid generated TNG expense.");
+      }
+      generatedCheckpoints.add(transaction.tngCheckpointId);
+    }
+    transactionIds.add(transaction.id);
+  }
+  const valuationIds = new Set<string>();
+  for (const valuation of data.valuations) {
+    if (!valuation.id || valuationIds.has(valuation.id)) throw new Error("The backup contains duplicate valuation IDs.");
+    validateValuation(valuation, accountIds);
+    if (typeof valuation.createdAt !== "string") throw new Error("The backup has invalid valuation timestamps.");
+    valuationIds.add(valuation.id);
+  }
+  if (!data.settings || typeof data.settings.currency !== "string" || data.settings.currency.length !== 3) {
+    throw new Error("The backup has invalid currency settings.");
+  }
+  if (data.settings.lastAccountId !== null && !accountIds.has(data.settings.lastAccountId)) {
+    throw new Error("The backup refers to a missing last-used account.");
+  }
+  return backup;
+}

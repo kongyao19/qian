@@ -82,7 +82,14 @@ out
 .nuxt
 dist
 .output
-data/
+/data/
+/backups/
+qianlai-backup-*.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 src-tauri/target/
 src-tauri/gen/
 

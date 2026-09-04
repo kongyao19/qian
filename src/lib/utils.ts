@@ -19,6 +19,15 @@ export function currentMonth(): string {
   return todayIso().slice(0, 7);
 }
 
+export function localDateTimeInput(date = new Date()): string {
+  const offset = date.getTimezoneOffset();
+  return new Date(date.getTime() - offset * 60_000).toISOString().slice(0, 16);
+}
+
+export function normalizeLocalDateTime(value: string): string {
+  return value.length === 16 ? `${value}:00` : value;
+}
+
 export function parseMoney(value: string): number | null {
   const normalized = value.trim().replace(/,/g, "");
   if (!/^\d+(\.\d{0,2})?$/.test(normalized)) return null;
@@ -46,6 +55,12 @@ export function formatDate(iso: string): string {
     month: "short",
     year: "numeric",
   }).format(new Date(`${iso}T12:00:00`));
+}
+
+export function formatDateTime(iso: string): string {
+  return new Intl.DateTimeFormat(undefined, {
+    day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit",
+  }).format(new Date(iso));
 }
 
 export function monthLabel(month: string): string {
