@@ -2740,7 +2740,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "qianlai"
+name = "qian"
 version = "0.1.0"
 dependencies = [
  "argon2",

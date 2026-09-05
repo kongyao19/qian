@@ -181,7 +181,7 @@ ok(state.tngCards.length === 2 && state.tngCheckpoints.length === 4, "multiple T
 equal(parseBackup(JSON.stringify(createBackup(state))).data, state, "version 6 backup round-trip includes all data");
 const oldCardAccount = state.accounts.find((item) => item.id === secondCard.accountId)!;
 const version2 = {
-  format: "qianlai-backup", version: 2, exportedAt: createdAt,
+  format: "qian-backup", version: 2, exportedAt: createdAt,
   data: {
     accounts: [oldCardAccount],
     transactions: state.transactions.filter((item) => item.accountId === secondCard.accountId),
@@ -250,4 +250,4 @@ equal(balancesByAccount(await collectionStore.getSnapshot()), { a: 10_00, b: 20_
 await collectionStore.deleteTransaction(sharedExpense.id);
 equal(balancesByAccount(await collectionStore.getSnapshot()), { a: 100_00, b: 20_00 }, "deleting the expense reverses its payment and linked collections");
 
-console.log(`QianLai verification passed: ${checks} focused checks.`);
+console.log(`Qian verification passed: ${checks} focused checks.`);

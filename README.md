@@ -1,6 +1,6 @@
-# QianLai
+# Qian
 
-QianLai is a private, offline personal-finance desktop app for Windows. It tracks liquid cash, investments, income, expenses, transfers, and manual investment valuations without an account or network connection.
+Qian is a private, offline personal-finance desktop app for Windows. It tracks liquid cash, investments, income, expenses, transfers, and manual investment valuations without an account or network connection.
 
 ## What is included
 
@@ -18,9 +18,9 @@ QianLai is a private, offline personal-finance desktop app for Windows. It track
 - Complete, versioned JSON backup export and validated, transactional restore, including expense collections
 - Locally bundled Manrope font, Lucide icons, and application icons
 
-The desktop database is created at `data/qianlai.db`. The path is intentionally anchored to this repository at compile time, so no live financial data is written to an app-data or cloud folder. `data/` is ignored by Git.
+The desktop database is created at `data/qian.db`. The path is intentionally anchored to this repository at compile time, so no live financial data is written to an app-data or cloud folder. `data/` is ignored by Git.
 
-The local app password configuration is stored separately at `data/auth.json`. QianLai requires the password again on every launch and before opening the data store. The password is never stored directly: the file contains a salted Argon2 hash. There is deliberately no recovery bypass, and the app-access lock is not database encryption.
+The local app password configuration is stored separately at `data/auth.json`. Qian requires the password again on every launch and before opening the data store. The password is never stored directly: the file contains a salted Argon2 hash. There is deliberately no recovery bypass, and the app-access lock is not database encryption.
 
 ## Prerequisites (Windows)
 
@@ -78,11 +78,11 @@ Stable UUID-based record IDs and the `DataStore` boundary keep persistence indep
 
 ## TNG Card workflow
 
-Open **TNG Card**, enter a card name, and record the actual balance and time you checked it. QianLai creates a liquid-cash ledger for the card automatically, shows it under Liquid cash for normal management, and includes its balance once in dashboard totals. Use **Add card** to track more cards; each card reconciles independently.
+Open **TNG Card**, enter a card name, and record the actual balance and time you checked it. Qian creates a liquid-cash ledger for the card automatically, shows it under Liquid cash for normal management, and includes its balance once in dashboard totals. Use **Add card** to track more cards; each card reconciles independently.
 
 - **Reload card** records an atomic transfer from an e-wallet into the card's own ledger. It changes both balances and does not count as spending.
 - **Add my expense** records a normal categorized card expense at its effective usage time.
-- **Update balance** adds the next checkpoint. QianLai compares the prior reported balance plus recorded inflows, less recorded outflows, with the new balance. A positive difference becomes one system-managed **Family usage** expense for that interval.
+- **Update balance** adds the next checkpoint. Qian compares the prior reported balance plus recorded inflows, less recorded outflows, with the new balance. A positive difference becomes one system-managed **Family usage** expense for that interval.
 
 No family use is inferred before the baseline or after the latest checkpoint. If a correction makes an interval impossible, or an old date-only transaction could sit on either side of a same-day checkpoint, the interval is shown as unresolved and no generated expense is presented for it.
 

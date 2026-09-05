@@ -1,16 +1,16 @@
-import type { QianLaiBackup, Snapshot } from "./types";
+import type { QianBackup, Snapshot } from "./types";
 import { validateBackup } from "./validation";
 
-export function createBackup(snapshot: Snapshot): QianLaiBackup {
+export function createBackup(snapshot: Snapshot): QianBackup {
   return {
-    format: "qianlai-backup",
+    format: "qian-backup",
     version: 6,
     exportedAt: new Date().toISOString(),
     data: structuredClone(snapshot),
   };
 }
 
-export function parseBackup(content: string): QianLaiBackup {
+export function parseBackup(content: string): QianBackup {
   let value: unknown;
   try {
     value = JSON.parse(content);

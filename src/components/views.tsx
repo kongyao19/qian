@@ -26,7 +26,7 @@ import {
 import { useState, type FormEvent } from "react";
 import { accountActivity, balancesByAccount, investmentMoneyIn, monthTotals, totalForType } from "../data/calculations";
 import { analyzeTngCard, transactionEffectiveAt } from "../data/tng";
-import type { Account, AccountType, Category, CategoryKind, ExpenseCollection, FinanceTransaction, QianLaiBackup, Snapshot, TngCheckpoint, Valuation } from "../data/types";
+import type { Account, AccountType, Category, CategoryKind, ExpenseCollection, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, Valuation } from "../data/types";
 import { FAMILY_USAGE_CATEGORY } from "../data/types";
 import { formatDate, formatDateTime, formatMoney, monthLabel } from "../lib/utils";
 import { Button, Card, Dialog, Input, Select } from "./ui";
@@ -95,7 +95,7 @@ export function DashboardView({ snapshot, month, onMonthChange, onNavigateAccoun
       {snapshot.accounts.length === 0 ? (
         <Card className="welcome-card">
           <div className="welcome-mark"><CircleDollarSign size={28} /></div>
-          <div><p className="eyebrow">Start here</p><h2>Add your first financial account</h2><p>QianLai begins empty. Add a savings account, wallet, or investment with its real opening value.</p></div>
+          <div><p className="eyebrow">Start here</p><h2>Add your first financial account</h2><p>Qian begins empty. Add a savings account, wallet, or investment with its real opening value.</p></div>
           <Button onClick={onAddAccount}><Plus size={17} /> Add account</Button>
         </Card>
       ) : (
@@ -384,15 +384,15 @@ export function TngCardView({ snapshot, selectedCardId, onSelectCard, month, onM
 }
 
 export function BackupView({ snapshot, pendingBackup, onExport, onChooseRestore, onConfirmRestore, onCancelRestore, currency, onCurrency, onChangePassword }: {
-  snapshot: Snapshot; pendingBackup: QianLaiBackup | null; onExport: () => void; onChooseRestore: () => void; onConfirmRestore: () => void; onCancelRestore: () => void; currency: string; onCurrency: (value: string) => void; onChangePassword: () => void;
+  snapshot: Snapshot; pendingBackup: QianBackup | null; onExport: () => void; onChooseRestore: () => void; onConfirmRestore: () => void; onCancelRestore: () => void; currency: string; onCurrency: (value: string) => void; onChangePassword: () => void;
 }) {
   return (
     <div className="page-stack settings-width">
       <div className="page-heading"><p className="eyebrow">Data & preferences</p><h1>Backup and settings</h1><p>Your live SQLite database stays in this repository. Backups contain everything needed to recover it.</p></div>
-      <Card className="settings-card"><div className="settings-icon"><CircleDollarSign size={21} /></div><div className="settings-copy"><h2>Currency</h2><p>QianLai uses one currency throughout. Changing this updates display labels and does not convert amounts.</p></div><Select aria-label="Currency" value={currency} onChange={(e) => onCurrency(e.target.value)} className="currency-select"><option value="MYR">MYR — Malaysian Ringgit</option><option value="SGD">SGD — Singapore Dollar</option><option value="USD">USD — US Dollar</option><option value="CNY">CNY — Chinese Yuan</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — Pound Sterling</option></Select></Card>
-      <Card className="settings-card"><div className="settings-icon"><ShieldCheck size={21} /></div><div className="settings-copy"><h2>App password</h2><p>Change the local password used to unlock QianLai. The current password is required.</p></div><Button variant="secondary" onClick={onChangePassword}>Change password</Button></Card>
+      <Card className="settings-card"><div className="settings-icon"><CircleDollarSign size={21} /></div><div className="settings-copy"><h2>Currency</h2><p>Qian uses one currency throughout. Changing this updates display labels and does not convert amounts.</p></div><Select aria-label="Currency" value={currency} onChange={(e) => onCurrency(e.target.value)} className="currency-select"><option value="MYR">MYR — Malaysian Ringgit</option><option value="SGD">SGD — Singapore Dollar</option><option value="USD">USD — US Dollar</option><option value="CNY">CNY — Chinese Yuan</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — Pound Sterling</option></Select></Card>
+      <Card className="settings-card"><div className="settings-icon"><ShieldCheck size={21} /></div><div className="settings-copy"><h2>App password</h2><p>Change the local password used to unlock Qian. The current password is required.</p></div><Button variant="secondary" onClick={onChangePassword}>Change password</Button></Card>
       <div className="backup-grid"><Card className="backup-card"><div className="backup-icon"><Download size={22} /></div><h2>Export a backup</h2><p>Save all accounts, transactions, collections, valuations, categories, and TNG checkpoints in one versioned JSON file.</p><dl><div><dt>Accounts</dt><dd>{snapshot.accounts.length}</dd></div><div><dt>Transactions</dt><dd>{snapshot.transactions.length}</dd></div><div><dt>Collections</dt><dd>{snapshot.expenseCollections.length}</dd></div><div><dt>Categories</dt><dd>{snapshot.categories.length}</dd></div><div><dt>TNG cards</dt><dd>{snapshot.tngCards.length}</dd></div><div><dt>TNG checkpoints</dt><dd>{snapshot.tngCheckpoints.length}</dd></div></dl><Button onClick={onExport}><Download size={16} /> Export complete backup</Button></Card><Card className="backup-card"><div className="backup-icon muted"><Upload size={22} /></div><h2>Restore a backup</h2><p>The file is fully validated before you are asked to replace your current data.</p><div className="safety-note"><ShieldCheck size={18} /><span>Invalid files cannot modify the live database.</span></div><Button variant="secondary" onClick={onChooseRestore}><Upload size={16} /> Choose backup file</Button></Card></div>
-      <Card className="data-location"><Landmark size={19} /><div><strong>Live data location</strong><code>data/qianlai.db</code><p>The folder is created on first desktop launch and excluded from Git.</p></div></Card>
+      <Card className="data-location"><Landmark size={19} /><div><strong>Live data location</strong><code>data/qian.db</code><p>The folder is created on first desktop launch and excluded from Git.</p></div></Card>
       <Dialog open={!!pendingBackup} onOpenChange={(open) => !open && onCancelRestore()} title="Replace all current data?" description="This action cannot be undone unless you already have a backup." width="sm" footer={<><Button variant="secondary" onClick={onCancelRestore}>Cancel</Button><Button variant="danger" onClick={onConfirmRestore}>Replace and restore</Button></>}>
         {pendingBackup && <div className="restore-summary"><div className="confirm-icon"><RefreshCw size={22} /></div><p>This validated backup contains <strong>{pendingBackup.data.accounts.length} accounts</strong> and <strong>{pendingBackup.data.transactions.length} transactions</strong>. Your current database will be replaced. Export it first if you may need it later.</p></div>}
       </Dialog>

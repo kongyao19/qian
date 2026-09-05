@@ -84,7 +84,7 @@ dist
 .output
 /data/
 /backups/
-qianlai-backup-*.json
+qian-backup-*.json
 *.db
 *.db-wal
 *.db-shm

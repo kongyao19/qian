@@ -4,7 +4,7 @@ import { changePassword, initializeAppLock, setupPassword, unlockApp } from "./d
 import { createBackup, parseBackup } from "./data/backup";
 import { getStore, readBackupFile, writeBackupFile } from "./data/store";
 import { analyzeTng } from "./data/tng";
-import type { Account, AccountInput, AccountType, Category, CategoryKind, DataStore, FinanceTransaction, QianLaiBackup, Snapshot, TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput, TransactionKind, Valuation, ValuationInput } from "./data/types";
+import type { Account, AccountInput, AccountType, Category, CategoryKind, DataStore, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput, TransactionKind, Valuation, ValuationInput } from "./data/types";
 import { currentMonth, errorMessage } from "./lib/utils";
 import { AccountDialog, TngCheckpointDialog, TngSetupDialog, TransactionDialog, ValuationDialog } from "./components/forms";
 import { AccountDetailView, AccountsView, BackupView, DashboardView, TngCardView, TransactionDetailDialog, TransactionsView } from "./components/views";
@@ -27,7 +27,7 @@ export default function App() {
   const [transactionDialog, setTransactionDialog] = useState<{ open: boolean; transaction: FinanceTransaction | null; accountId?: string; destinationId?: string; kind?: TransactionKind; fixedKind?: TransactionKind; fixedAccountId?: string; fixedDestinationId?: string; mode?: "standard" | "investment"; tngTiming?: boolean }>({ open: false, transaction: null });
   const [valuationAccount, setValuationAccount] = useState<Account | null>(null);
   const [valuationToDelete, setValuationToDelete] = useState<Valuation | null>(null);
-  const [pendingBackup, setPendingBackup] = useState<QianLaiBackup | null>(null);
+  const [pendingBackup, setPendingBackup] = useState<QianBackup | null>(null);
   const [tngSetupOpen, setTngSetupOpen] = useState(false);
   const [selectedTngCardId, setSelectedTngCardId] = useState<string | null>(null);
   const [tngCheckpoint, setTngCheckpoint] = useState<{ open: boolean; checkpoint: TngCheckpoint | null }>({ open: false, checkpoint: null });
@@ -130,7 +130,7 @@ export default function App() {
   }
   async function exportBackup() {
     try {
-      const filename = `qianlai-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const filename = `qian-backup-${new Date().toISOString().slice(0, 10)}.json`;
       if (await writeBackupFile(filename, JSON.stringify(createBackup(snapshot), null, 2))) notify("Complete backup exported.");
     } catch (error) { notify(errorMessage(error, "Backup export failed."), "error"); }
   }
@@ -152,8 +152,8 @@ export default function App() {
   }
 
   if (access !== "unlocked" && status !== "error") return <AccessGate mode={access} onReady={accessGranted} />;
-  if (status === "loading") return <div className="app-state"><div className="brand-mark large"><span>Q</span></div><Spinner label="Opening QianLai" /><p>Opening your private ledger…</p></div>;
-  if (status === "error") return <div className="app-state error-state"><div className="brand-mark large"><span>Q</span></div><h1>QianLai couldn’t open</h1><p>{fatalError}</p><Button onClick={() => window.location.reload()}>Try again</Button></div>;
+  if (status === "loading") return <div className="app-state"><div className="brand-mark large"><span>Q</span></div><Spinner label="Opening Qian" /><p>Opening your private ledger…</p></div>;
+  if (status === "error") return <div className="app-state error-state"><div className="brand-mark large"><span>Q</span></div><h1>Qian couldn’t open</h1><p>{fatalError}</p><Button onClick={() => window.location.reload()}>Try again</Button></div>;
 
   const detailAccount = view.name === "account" ? snapshot.accounts.find((item) => item.id === view.id) : null;
   const openAddTransaction = (accountId?: string, kind?: TransactionKind, destinationId?: string) => {
@@ -175,7 +175,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand"><div className="brand-mark"><span>Q</span></div><div><strong>QianLai</strong><span>Personal finance</span></div></div>
+        <div className="brand"><div className="brand-mark"><span>Q</span></div><div><strong>Qian</strong><span>Personal finance</span></div></div>
         <nav aria-label="Main navigation">
           <button className={view.name === "dashboard" ? "active" : ""} onClick={() => setView({ name: "dashboard" })}><LayoutDashboard size={19} /><span>Overview</span></button>
           <button className={view.name === "accounts" || view.name === "account" ? "active" : ""} onClick={() => setView({ name: "accounts" })}><WalletCards size={19} /><span>Accounts</span></button>
@@ -188,7 +188,7 @@ export default function App() {
         <div className="sidebar-bottom"><div className="private-note"><span className="status-dot" /><div><strong>Local only</strong><span>Stored on this laptop</span></div></div><Button className="add-transaction" onClick={() => openAddTransaction()} disabled={!snapshot.accounts.length}><Plus size={18} /><span>Add transaction</span></Button></div>
       </aside>
       <main className="main-content">
-        <header className="mobile-header"><div className="brand"><div className="brand-mark"><span>Q</span></div><strong>QianLai</strong></div><Button size="sm" onClick={() => openAddTransaction()} disabled={!snapshot.accounts.length}><Plus size={16} /> Add</Button></header>
+        <header className="mobile-header"><div className="brand"><div className="brand-mark"><span>Q</span></div><strong>Qian</strong></div><Button size="sm" onClick={() => openAddTransaction()} disabled={!snapshot.accounts.length}><Plus size={16} /> Add</Button></header>
         {view.name === "dashboard" && <DashboardView snapshot={snapshot} month={month} onMonthChange={setMonth} onNavigateAccounts={(filter) => setView({ name: "accounts", filter })} onNavigateTransactions={(kind, selectedMonth) => setView({ name: kind === "income" ? "income" : "expenses", month: selectedMonth })} onNavigateAllTransactions={() => setView({ name: "transactions" })} onOpenAccount={(id) => setView({ name: "account", id })} onEditTransaction={setSelectedTransaction} onAddAccount={() => openAccountDialog("liquid")} onAddTransaction={() => openAddTransaction()} onCreateCategory={createCategory} onRenameCategory={renameCategory} onArchiveCategory={archiveCategory} onDeleteCategory={removeCategory} />}
         {view.name === "accounts" && <AccountsView snapshot={snapshot} filter={view.filter} onFilter={(filter) => setView({ name: "accounts", filter })} onOpenAccount={(id) => setView({ name: "account", id })} onOpenTngCard={(cardId) => { setSelectedTngCardId(cardId); setView({ name: "tng" }); }} onEditAccount={(account) => setAccountDialog({ open: true, account, defaultType: account.type })} onAddAccount={(type) => openAccountDialog(type || "liquid")} />}
         {view.name === "account" && detailAccount && <AccountDetailView snapshot={snapshot} account={detailAccount} onBack={() => setView({ name: "accounts" })} onEdit={() => setAccountDialog({ open: true, account: detailAccount, defaultType: detailAccount.type })} onUpdateValue={() => setValuationAccount(detailAccount)} onAddTransaction={() => openAddTransaction(detailAccount.id)} onEditTransaction={setSelectedTransaction} onDeleteValuation={setValuationToDelete} />}
@@ -227,15 +227,15 @@ function AccessGate({ mode, onReady }: { mode: "checking" | "setup" | "locked"; 
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); setPassword(""); }
     finally { setWorking(false); }
   }
-  if (mode === "checking") return <div className="access-shell"><AccessHeader /><main className="access-loading"><Spinner label="Checking app lock" /><p>Opening QianLai…</p></main></div>;
+  if (mode === "checking") return <div className="access-shell"><AccessHeader /><main className="access-loading"><Spinner label="Checking app lock" /><p>Opening Qian…</p></main></div>;
   return <div className="access-shell"><AccessHeader /><main className="access-main">
-    <section className="access-intro"><p className="eyebrow">Private by design</p><h1>{mode === "setup" ? "Your money stays yours." : "Welcome back."}</h1><p>{mode === "setup" ? "Add a password before you continue. Everything already in QianLai remains stored locally and unchanged." : "Your financial overview is ready when you are."}</p><ul><li>Stored on this computer</li><li>No account or online sign-in</li><li>Locked again whenever the app closes</li></ul></section>
-    <form className="unlock-card" onSubmit={submit}><div className="unlock-copy"><p className="eyebrow">{mode === "setup" ? "First-time setup" : "App locked"}</p><h2>{mode === "setup" ? "Set an app password" : "Enter your password"}</h2><p>{mode === "setup" ? "You’ll use it each time you open QianLai." : "Continue to your private ledger."}</p></div><div className="unlock-fields"><Field label="Password" htmlFor="app-password"><div className="password-field"><Input id="app-password" className="unlock-input" type={show ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} autoFocus autoComplete={mode === "setup" ? "new-password" : "current-password"} /><button type="button" onClick={() => setShow((value) => !value)} aria-label={show ? "Hide password" : "Show password"}>{show ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></Field>{mode === "setup" && <Field label="Confirm password" htmlFor="confirm-password"><Input id="confirm-password" className="unlock-input" type={show ? "text" : "password"} value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" /></Field>}</div>{error && <div className="form-error" role="alert">{error}</div>}<Button className="unlock-submit" type="submit" disabled={working}>{working ? "Please wait…" : mode === "setup" ? "Save password and continue" : "Unlock QianLai"}</Button><p className="unlock-note">{mode === "setup" ? "There is no password recovery bypass." : "Your password never leaves this computer."}</p></form>
+    <section className="access-intro"><p className="eyebrow">Private by design</p><h1>{mode === "setup" ? "Your money stays yours." : "Welcome back."}</h1><p>{mode === "setup" ? "Add a password before you continue. Everything already in Qian remains stored locally and unchanged." : "Your financial overview is ready when you are."}</p><ul><li>Stored on this computer</li><li>No account or online sign-in</li><li>Locked again whenever the app closes</li></ul></section>
+    <form className="unlock-card" onSubmit={submit}><div className="unlock-copy"><p className="eyebrow">{mode === "setup" ? "First-time setup" : "App locked"}</p><h2>{mode === "setup" ? "Set an app password" : "Enter your password"}</h2><p>{mode === "setup" ? "You’ll use it each time you open Qian." : "Continue to your private ledger."}</p></div><div className="unlock-fields"><Field label="Password" htmlFor="app-password"><div className="password-field"><Input id="app-password" className="unlock-input" type={show ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} autoFocus autoComplete={mode === "setup" ? "new-password" : "current-password"} /><button type="button" onClick={() => setShow((value) => !value)} aria-label={show ? "Hide password" : "Show password"}>{show ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></Field>{mode === "setup" && <Field label="Confirm password" htmlFor="confirm-password"><Input id="confirm-password" className="unlock-input" type={show ? "text" : "password"} value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" /></Field>}</div>{error && <div className="form-error" role="alert">{error}</div>}<Button className="unlock-submit" type="submit" disabled={working}>{working ? "Please wait…" : mode === "setup" ? "Save password and continue" : "Unlock Qian"}</Button><p className="unlock-note">{mode === "setup" ? "There is no password recovery bypass." : "Your password never leaves this computer."}</p></form>
   </main></div>;
 }
 
 function AccessHeader() {
-  return <header className="access-header"><div className="brand"><div className="brand-mark"><span>Q</span></div><div><strong>QianLai</strong><span>Personal finance</span></div></div><div className="access-local"><span className="status-dot" /><span>Local only</span></div></header>;
+  return <header className="access-header"><div className="brand"><div className="brand-mark"><span>Q</span></div><div><strong>Qian</strong><span>Personal finance</span></div></div><div className="access-local"><span className="status-dot" /><span>Local only</span></div></header>;
 }
 
 function ChangePasswordDialog({ open, onOpenChange, onChanged }: { open: boolean; onOpenChange: (open: boolean) => void; onChanged: () => void }) {

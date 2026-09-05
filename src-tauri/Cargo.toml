@@ -1,12 +1,12 @@
 [package]
-name = "qianlai"
+name = "qian"
 version = "0.1.0"
 description = "A private, offline personal finance app"
-authors = ["QianLai"]
+authors = ["Qian"]
 edition = "2021"
 
 [lib]
-name = "qianlai_lib"
+name = "qian_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

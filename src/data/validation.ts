@@ -10,7 +10,7 @@ import {
   type FinanceTransaction,
   type ExpenseCollection,
   type ExpenseCollectionInput,
-  type QianLaiBackup,
+  type QianBackup,
   type Snapshot,
   type TngCheckpointInput,
   type TransactionInput,
@@ -91,7 +91,8 @@ function legacyCategory(id: string, name: string, kind: "expense" | "income", cr
 export function upgradeBackup(value: unknown): unknown {
   if (!value || typeof value !== "object") return value;
   const candidate = structuredClone(value) as Record<string, any>;
-  if (candidate.format !== "qianlai-backup" || !candidate.data) return candidate;
+  if (candidate.format === "qianlai-backup") candidate.format = "qian-backup";
+  if (candidate.format !== "qian-backup" || !candidate.data) return candidate;
   const data = candidate.data;
   const createdAt = candidate.exportedAt || new Date().toISOString();
   if (candidate.version === 1) {
@@ -137,11 +138,11 @@ export function upgradeBackup(value: unknown): unknown {
   return candidate;
 }
 
-export function validateBackup(value: unknown): QianLaiBackup {
+export function validateBackup(value: unknown): QianBackup {
   const upgraded = upgradeBackup(value);
-  if (!upgraded || typeof upgraded !== "object") throw new Error("This file is not a QianLai backup.");
-  const backup = upgraded as QianLaiBackup;
-  if (backup.format !== "qianlai-backup" || backup.version !== 6 || !backup.data) {
+  if (!upgraded || typeof upgraded !== "object") throw new Error("This file is not a Qian backup.");
+  const backup = upgraded as QianBackup;
+  if (backup.format !== "qian-backup" || backup.version !== 6 || !backup.data) {
     throw new Error("This backup format is not supported.");
   }
   const data = backup.data as Snapshot;

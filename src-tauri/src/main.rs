@@ -1,3 +1,3 @@
 fn main() {
-    qianlai_lib::run();
+    qian_lib::run();
 }

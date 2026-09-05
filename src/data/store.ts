@@ -3,7 +3,7 @@ import { newId } from "../lib/utils";
 import { requireUnlocked } from "./auth";
 import { assertNewCheckpointIsValid, reconcileTng } from "./tng";
 import type {
-  Account, AccountInput, Category, CategoryInput, DataStore, ExpenseCollection, FinanceTransaction, QianLaiBackup,
+  Account, AccountInput, Category, CategoryInput, DataStore, ExpenseCollection, FinanceTransaction, QianBackup,
   Settings, Snapshot, TngCard, TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput,
   Valuation, ValuationInput,
 } from "./types";
@@ -67,7 +67,7 @@ abstract class SnapshotStore implements DataStore {
   protected async commit(snapshot: Snapshot) {
     addMissingCategories(snapshot);
     const reconciled = reconcileTng(snapshot);
-    validateBackup({ format: "qianlai-backup", version: 6, exportedAt: new Date().toISOString(), data: reconciled });
+    validateBackup({ format: "qian-backup", version: 6, exportedAt: new Date().toISOString(), data: reconciled });
     await this.saveSnapshot(reconciled);
   }
 
@@ -272,16 +272,17 @@ abstract class SnapshotStore implements DataStore {
     snapshot.settings = { ...snapshot.settings, ...input }; await this.commit(snapshot);
   }
 
-  async restore(input: QianLaiBackup) {
+  async restore(input: QianBackup) {
     const backup = validateBackup(input); await this.commit(clone(backup.data));
   }
 }
 
 export class BrowserStore extends SnapshotStore {
   private snapshot: Snapshot = initialSnapshot();
-  private readonly key = "qianlai-browser-preview-v1";
+  private readonly key = "qian-browser-preview-v1";
+  private readonly legacyKey = "qianlai-browser-preview-v1";
   async initialize() {
-    const saved = localStorage.getItem(this.key);
+    const saved = localStorage.getItem(this.key) ?? localStorage.getItem(this.legacyKey);
     if (saved) {
       try { this.snapshot = validateBackup(JSON.parse(saved)).data; }
       catch { localStorage.removeItem(this.key); this.snapshot = initialSnapshot(); }
@@ -291,8 +292,9 @@ export class BrowserStore extends SnapshotStore {
   protected async loadSnapshot() { await requireUnlocked(); return clone(this.snapshot); }
   protected async saveSnapshot(snapshot: Snapshot) { await requireUnlocked(); this.snapshot = clone(snapshot); this.persist(); }
   private persist() {
-    const backup: QianLaiBackup = { format: "qianlai-backup", version: 6, exportedAt: new Date().toISOString(), data: this.snapshot };
+    const backup: QianBackup = { format: "qian-backup", version: 6, exportedAt: new Date().toISOString(), data: this.snapshot };
     localStorage.setItem(this.key, JSON.stringify(backup));
+    localStorage.removeItem(this.legacyKey);
   }
 }
 
@@ -427,7 +429,7 @@ class SqliteStore extends SnapshotStore {
 
   protected async saveSnapshot(snapshot: Snapshot) {
     await requireUnlocked();
-    const backup: QianLaiBackup = { format: "qianlai-backup", version: 6, exportedAt: new Date().toISOString(), data: snapshot };
+    const backup: QianBackup = { format: "qian-backup", version: 6, exportedAt: new Date().toISOString(), data: snapshot };
     await this.database.execute("INSERT INTO restore_requests(payload) VALUES (?)", [JSON.stringify(backup)]);
   }
 }
@@ -443,7 +445,7 @@ export function getStore(): Promise<DataStore> {
 export async function writeBackupFile(name: string, content: string): Promise<boolean> {
   if (isTauri()) {
     const { save } = await import("@tauri-apps/plugin-dialog");
-    const path = await save({ defaultPath: name, filters: [{ name: "QianLai backup", extensions: ["json"] }] });
+    const path = await save({ defaultPath: name, filters: [{ name: "Qian backup", extensions: ["json"] }] });
     if (!path) return false; await invoke("write_backup", { path, content }); return true;
   }
   const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([content], { type: "application/json" }));
@@ -453,7 +455,7 @@ export async function writeBackupFile(name: string, content: string): Promise<bo
 export async function readBackupFile(): Promise<string | null> {
   if (isTauri()) {
     const { open } = await import("@tauri-apps/plugin-dialog");
-    const path = await open({ multiple: false, filters: [{ name: "QianLai backup", extensions: ["json"] }] });
+    const path = await open({ multiple: false, filters: [{ name: "Qian backup", extensions: ["json"] }] });
     return path ? invoke<string>("read_backup", { path }) : null;
   }
   return new Promise((resolve, reject) => {

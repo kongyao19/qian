@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "QianLai",
+  "productName": "Qian",
   "version": "0.1.0",
-  "identifier": "com.qianlai.desktop",
+  "identifier": "com.qian.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "QianLai",
+        "title": "Qian",
         "width": 1280,
         "height": 800,
         "minWidth": 820,

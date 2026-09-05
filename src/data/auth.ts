@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
-const previewKey = "qianlai-browser-password-v1";
+const previewKey = "qian-browser-password-v1";
+const legacyPreviewKey = "qianlai-browser-password-v1";
 let previewUnlocked = false;
 
 async function previewHash(password: string, salt: Uint8Array): Promise<string> {
@@ -14,7 +15,13 @@ function encode(value: Uint8Array): string { return btoa(String.fromCharCode(...
 
 export async function initializeAppLock(): Promise<boolean> {
   if (isTauri()) { await invoke("lock_app"); return invoke<boolean>("password_status"); }
-  previewUnlocked = false; return !!localStorage.getItem(previewKey);
+  previewUnlocked = false;
+  const saved = localStorage.getItem(previewKey) ?? localStorage.getItem(legacyPreviewKey);
+  if (saved && !localStorage.getItem(previewKey)) {
+    localStorage.setItem(previewKey, saved);
+    localStorage.removeItem(legacyPreviewKey);
+  }
+  return Boolean(saved);
 }
 
 export async function setupPassword(password: string): Promise<void> {
@@ -36,7 +43,7 @@ export async function unlockApp(password: string): Promise<void> {
 
 export async function requireUnlocked(): Promise<void> {
   if (isTauri()) return invoke("require_unlocked");
-  if (!previewUnlocked) throw new Error("QianLai is locked.");
+  if (!previewUnlocked) throw new Error("Qian is locked.");
 }
 
 export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {

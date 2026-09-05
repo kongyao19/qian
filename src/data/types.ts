@@ -120,8 +120,8 @@ export type TngSetupInput = {
   baseline: TngCheckpointInput;
 };
 
-export interface QianLaiBackup {
-  format: "qianlai-backup";
+export interface QianBackup {
+  format: "qian-backup";
   version: 6;
   exportedAt: string;
   data: Snapshot;
@@ -146,5 +146,5 @@ export interface DataStore {
   updateTngCheckpoint(id: string, input: TngCheckpointInput): Promise<TngCheckpoint>;
   deleteTngCheckpoint(id: string): Promise<void>;
   updateSettings(input: Partial<Settings>): Promise<void>;
-  restore(backup: QianLaiBackup): Promise<void>;
+  restore(backup: QianBackup): Promise<void>;
 }
