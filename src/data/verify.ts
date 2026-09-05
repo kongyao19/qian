@@ -1,5 +1,5 @@
 import { accountDialogType, defaultCashAccountId, selectableCategories, standardTransactionAccounts, transactionCategoryOnOpen } from "../components/forms";
-import { filterTransactions, transactionTotals } from "../components/views";
+import { expenseCollectionSummary, filterTransactions, transactionTotals } from "../components/views";
 import { applyMoneyKey, parseMoneyPaste } from "../components/ui";
 import { parseMoney } from "../lib/utils";
 import { createBackup, parseBackup } from "./backup";
@@ -56,7 +56,7 @@ const ledger = [
   transaction({ id: "transfer", kind: "transfer", amount: 25_00, accountId: "a", destinationAccountId: "b", date: "2026-01-04" }),
 ];
 const snapshot: Snapshot = {
-  accounts: [a, b], transactions: ledger, valuations: [], tngCards: [], tngCheckpoints: [],
+  accounts: [a, b], transactions: ledger, expenseCollections: [], valuations: [], tngCards: [], tngCheckpoints: [],
   categories: [{ id: "food", name: "Food", kind: "expense", hidden: false, createdAt }, { id: "salary", name: "Salary", kind: "income", hidden: false, createdAt }],
   settings: { currency: "MYR", lastAccountId: "a" },
 };
@@ -178,7 +178,7 @@ state = await restarted.getSnapshot();
 ok(state.categories.some((item) => item.name === "Restaurants"), "renamed category persists after restart");
 ok(state.tngCards.length === 2 && state.tngCheckpoints.length === 4, "multiple TNG cards and checkpoints persist after restart");
 
-equal(parseBackup(JSON.stringify(createBackup(state))).data, state, "version 5 backup round-trip includes all data");
+equal(parseBackup(JSON.stringify(createBackup(state))).data, state, "version 6 backup round-trip includes all data");
 const oldCardAccount = state.accounts.find((item) => item.id === secondCard.accountId)!;
 const version2 = {
   format: "qianlai-backup", version: 2, exportedAt: createdAt,
@@ -199,10 +199,55 @@ await restoreTarget.restore(createBackup(state));
 equal(await restoreTarget.getSnapshot(), state, "complete restore retains categories and TNG reconciliation data");
 const legacy = { format: "qianlai-backup", version: 1, exportedAt: createdAt, data: { accounts: [a], transactions: [transaction({ id: "old", kind: "expense", amount: 100, accountId: "a", date: "2026-01-01", category: "Others" })].map(({ effectiveAt: _e, systemManaged: _s, tngCheckpointId: _t, intervalStart: _i, intervalEnd: _n, ...item }) => item), valuations: [], settings: { currency: "MYR", lastAccountId: null } } };
 const migrated = parseBackup(JSON.stringify(legacy));
-equal(migrated.version, 5, "version 1 backup migrates non-destructively");
+equal(migrated.version, 6, "version 1 backup migrates non-destructively");
 equal(migrated.data.categories.find((item) => item.name === "Others")?.hidden, true, "historical generic category is retained but hidden");
 ok(!migrated.data.categories.some((item) => item.name === "Other"), "unused generic category is not seeded");
 const version3WithOther = { ...createBackup(state), version: 3, data: { ...state, accounts: state.accounts.map((item, index) => index === 0 ? { ...item, type: "other" } : item) } };
 equal(parseBackup(JSON.stringify(version3WithOther)).data.accounts[0].type, "investment", "version 3 other assets migrate into investments");
+
+const collectionStore = new BrowserStore(); await collectionStore.initialize();
+await collectionStore.restore(createBackup({
+  accounts: [a, b], transactions: [], expenseCollections: [], valuations: [], tngCards: [], tngCheckpoints: [],
+  categories: [{ id: "food", name: "Food", kind: "expense", hidden: false, createdAt }],
+  settings: { currency: "MYR", lastAccountId: null },
+}));
+const sharedExpense = await collectionStore.createTransaction({ kind: "expense", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: [
+  { personName: "Alex", amount: 30_00, collected: true, receivingAccountId: "a", collectedDate: "2026-01-12" },
+  { personName: "Ben", amount: 20_00, collected: false, receivingAccountId: null, collectedDate: null },
+] });
+let collectionState = await collectionStore.getSnapshot();
+equal(expenseCollectionSummary(sharedExpense, collectionState.expenseCollections), { rows: collectionState.expenseCollections, collected: 30_00, outstanding: 20_00, net: 60_00 }, "multiple collection rows calculate collected, outstanding and net expense");
+const collectionRestart = new BrowserStore(); await collectionRestart.initialize();
+equal((await collectionRestart.getSnapshot()).expenseCollections, collectionState.expenseCollections, "collection rows persist after restarting the store");
+equal(balancesByAccount(collectionState), { a: 40_00, b: 20_00 }, "only checked collections credit the receiving account once");
+equal(monthTotals(collectionState, "2026-01").expenses, 60_00, "same-month reimbursement reduces spending without becoming income");
+const originalRows = collectionState.expenseCollections;
+await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: originalRows });
+await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: originalRows });
+collectionState = await collectionStore.getSnapshot();
+equal(collectionState.expenseCollections.length, 2, "repeated saves never duplicate collection credits");
+equal(balancesByAccount(collectionState).a, 40_00, "repeated saves keep the account credit exact");
+const alex = collectionState.expenseCollections.find((item) => item.personName === "Alex")!;
+const ben = collectionState.expenseCollections.find((item) => item.personName === "Ben")!;
+await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: [alex, { ...ben, collected: true, receivingAccountId: "b", collectedDate: "2026-02-02" }] });
+collectionState = await collectionStore.getSnapshot();
+equal(balancesByAccount(collectionState), { a: 40_00, b: 40_00 }, "collection can credit a different receiving account exactly once");
+equal(expenseCollectionSummary(sharedExpense, collectionState.expenseCollections).net, 40_00, "checking the remaining row updates displayed net expense");
+equal(monthTotals(collectionState, "2026-01").expenses, 60_00, "later collection does not rewrite the original month");
+equal(monthTotals(collectionState, "2026-02"), { income: 0, expenses: -20_00, reimbursements: 20_00, net: 20_00, spendingByCategory: [{ category: "Food", amount: -20_00 }] }, "later-month collection improves cash flow without inflating income");
+equal(transactionTotals([sharedExpense], collectionState.expenseCollections).expense, 40_00, "expense-list totals use current net expense");
+const collectionBackup = createBackup(collectionState); const collectionRestore = new BrowserStore(); await collectionRestore.initialize(); await collectionRestore.restore(collectionBackup);
+equal((await collectionRestore.getSnapshot()).expenseCollections, collectionState.expenseCollections, "backup and restore preserve every collection row");
+await rejects(() => collectionStore.updateTransaction(sharedExpense.id, { kind: "income", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: collectionState.expenseCollections }), "changing the transaction type", "expense type cannot change while collections exist");
+await rejects(() => collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 40_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: collectionState.expenseCollections }), "cannot exceed", "collection total cannot exceed the original expense");
+await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: [{ ...alex, amount: 25_00 }, { ...ben, collected: true, receivingAccountId: "b", collectedDate: "2026-02-02" }] });
+equal(balancesByAccount(await collectionStore.getSnapshot()), { a: 35_00, b: 40_00 }, "editing a checked amount updates its existing credit");
+collectionState = await collectionStore.getSnapshot(); const editedAlex = collectionState.expenseCollections.find((item) => item.personName === "Alex")!; const collectedBen = collectionState.expenseCollections.find((item) => item.personName === "Ben")!;
+await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: [{ ...editedAlex, collected: false, receivingAccountId: null, collectedDate: null }, collectedBen] });
+equal(balancesByAccount(await collectionStore.getSnapshot()), { a: 10_00, b: 40_00 }, "unchecking reverses the linked collection credit");
+await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: [] });
+equal(balancesByAccount(await collectionStore.getSnapshot()), { a: 10_00, b: 20_00 }, "removing checked rows reverses their linked credits");
+await collectionStore.deleteTransaction(sharedExpense.id);
+equal(balancesByAccount(await collectionStore.getSnapshot()), { a: 100_00, b: 20_00 }, "deleting the expense reverses its payment and linked collections");
 
 console.log(`QianLai verification passed: ${checks} focused checks.`);

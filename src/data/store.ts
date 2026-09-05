@@ -3,20 +3,20 @@ import { newId } from "../lib/utils";
 import { requireUnlocked } from "./auth";
 import { assertNewCheckpointIsValid, reconcileTng } from "./tng";
 import type {
-  Account, AccountInput, Category, CategoryInput, DataStore, FinanceTransaction, QianLaiBackup,
+  Account, AccountInput, Category, CategoryInput, DataStore, ExpenseCollection, FinanceTransaction, QianLaiBackup,
   Settings, Snapshot, TngCard, TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput,
   Valuation, ValuationInput,
 } from "./types";
 import { DEFAULT_EXPENSE_CATEGORIES, FAMILY_USAGE_CATEGORY } from "./types";
 import {
-  validateAccount, validateBackup, validateCategory, validateTngCheckpoint, validateTransaction, validateValuation,
+  validateAccount, validateBackup, validateCategory, validateExpenseCollections, validateTngCheckpoint, validateTransaction, validateValuation,
 } from "./validation";
 
 function clone<T>(value: T): T { return structuredClone(value); }
 function initialSnapshot(): Snapshot {
   const createdAt = new Date().toISOString();
   return {
-    accounts: [], transactions: [], valuations: [], tngCards: [], tngCheckpoints: [],
+    accounts: [], transactions: [], expenseCollections: [], valuations: [], tngCards: [], tngCheckpoints: [],
     categories: DEFAULT_EXPENSE_CATEGORIES.map((name, index) => ({
       id: `cat_default_${index + 1}`, name, kind: "expense", hidden: false, createdAt,
     })),
@@ -67,7 +67,7 @@ abstract class SnapshotStore implements DataStore {
   protected async commit(snapshot: Snapshot) {
     addMissingCategories(snapshot);
     const reconciled = reconcileTng(snapshot);
-    validateBackup({ format: "qianlai-backup", version: 5, exportedAt: new Date().toISOString(), data: reconciled });
+    validateBackup({ format: "qianlai-backup", version: 6, exportedAt: new Date().toISOString(), data: reconciled });
     await this.saveSnapshot(reconciled);
   }
 
@@ -149,15 +149,19 @@ abstract class SnapshotStore implements DataStore {
 
   async createTransaction(input: TransactionInput) {
     const snapshot = await this.loadSnapshot();
-    validateTransaction(input, new Set(snapshot.accounts.map((item) => item.id))); this.requireCategory(snapshot, input); this.requireAccountTransactionRules(snapshot, input);
+    const accountIds = new Set(snapshot.accounts.map((item) => item.id));
+    validateTransaction(input, accountIds); validateExpenseCollections(input, input.collections || [], new Set(snapshot.accounts.filter((item) => item.type === "liquid").map((item) => item.id))); this.requireCategory(snapshot, input); this.requireAccountTransactionRules(snapshot, input);
     const now = new Date().toISOString();
+    const { collections = [], ...transactionInput } = input;
     const transaction: FinanceTransaction = {
-      ...input, destinationAccountId: input.kind === "transfer" ? input.destinationAccountId : null,
+      ...transactionInput, destinationAccountId: input.kind === "transfer" ? input.destinationAccountId : null,
       category: input.kind === "transfer" ? null : input.category?.trim() || null,
       description: input.description?.trim() || null, systemManaged: false, tngCheckpointId: null,
       intervalStart: null, intervalEnd: null, id: newId("txn"), createdAt: now, updatedAt: now,
     };
-    snapshot.transactions.push(transaction); snapshot.settings.lastAccountId = input.accountId;
+    snapshot.transactions.push(transaction);
+    snapshot.expenseCollections.push(...collections.map((row) => ({ id: newId("col"), transactionId: transaction.id, personName: row.personName.trim(), amount: row.amount, collected: row.collected, receivingAccountId: row.collected ? row.receivingAccountId : null, collectedDate: row.collected ? row.collectedDate : null, createdAt: now, updatedAt: now })));
+    snapshot.settings.lastAccountId = input.accountId;
     await this.commit(snapshot); return transaction;
   }
 
@@ -166,16 +170,23 @@ abstract class SnapshotStore implements DataStore {
     const index = snapshot.transactions.findIndex((item) => item.id === id);
     if (index < 0) throw new Error("Transaction not found.");
     if (snapshot.transactions[index].systemManaged) throw new Error("Family usage is managed from TNG balance checkpoints.");
-    validateTransaction(input, new Set(snapshot.accounts.map((item) => item.id))); this.requireCategory(snapshot, input);
+    const accountIds = new Set(snapshot.accounts.map((item) => item.id)); const rows = input.collections || [];
+    validateTransaction(input, accountIds); validateExpenseCollections(input, rows, new Set(snapshot.accounts.filter((item) => item.type === "liquid").map((item) => item.id))); this.requireCategory(snapshot, input);
     this.requireAccountTransactionRules(snapshot, input, snapshot.transactions[index]);
+    const existingRows = snapshot.expenseCollections.filter((item) => item.transactionId === id);
+    if (rows.some((row) => row.id && !existingRows.some((item) => item.id === row.id))) throw new Error("A collection row no longer exists.");
+    const { collections: _collections, ...transactionInput } = input;
     const transaction: FinanceTransaction = {
-      ...snapshot.transactions[index], ...input,
+      ...snapshot.transactions[index], ...transactionInput,
       destinationAccountId: input.kind === "transfer" ? input.destinationAccountId : null,
       category: input.kind === "transfer" ? null : input.category?.trim() || null,
       description: input.description?.trim() || null, systemManaged: false, tngCheckpointId: null,
       intervalStart: null, intervalEnd: null, updatedAt: new Date().toISOString(),
     };
-    snapshot.transactions[index] = transaction; snapshot.settings.lastAccountId = input.accountId;
+    const now = new Date().toISOString();
+    snapshot.transactions[index] = transaction;
+    snapshot.expenseCollections = [...snapshot.expenseCollections.filter((item) => item.transactionId !== id), ...rows.map((row) => { const existing = existingRows.find((item) => item.id === row.id); return { id: existing?.id || newId("col"), transactionId: id, personName: row.personName.trim(), amount: row.amount, collected: row.collected, receivingAccountId: row.collected ? row.receivingAccountId : null, collectedDate: row.collected ? row.collectedDate : null, createdAt: existing?.createdAt || now, updatedAt: now }; })];
+    snapshot.settings.lastAccountId = input.accountId;
     await this.commit(snapshot); return transaction;
   }
 
@@ -185,6 +196,7 @@ abstract class SnapshotStore implements DataStore {
     if (!item) throw new Error("Transaction not found.");
     if (item.systemManaged) throw new Error("Family usage is managed from TNG balance checkpoints.");
     snapshot.transactions = snapshot.transactions.filter((transaction) => transaction.id !== id);
+    snapshot.expenseCollections = snapshot.expenseCollections.filter((row) => row.transactionId !== id);
     await this.commit(snapshot);
   }
 
@@ -279,7 +291,7 @@ export class BrowserStore extends SnapshotStore {
   protected async loadSnapshot() { await requireUnlocked(); return clone(this.snapshot); }
   protected async saveSnapshot(snapshot: Snapshot) { await requireUnlocked(); this.snapshot = clone(snapshot); this.persist(); }
   private persist() {
-    const backup: QianLaiBackup = { format: "qianlai-backup", version: 5, exportedAt: new Date().toISOString(), data: this.snapshot };
+    const backup: QianLaiBackup = { format: "qianlai-backup", version: 6, exportedAt: new Date().toISOString(), data: this.snapshot };
     localStorage.setItem(this.key, JSON.stringify(backup));
   }
 }
@@ -324,6 +336,10 @@ class SqliteStore extends SnapshotStore {
     await this.database.execute(`CREATE TABLE IF NOT EXISTS categories (
       id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, kind TEXT NOT NULL CHECK(kind IN ('expense','income')),
       hidden INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, UNIQUE(kind, name))`);
+    await this.database.execute(`CREATE TABLE IF NOT EXISTS expense_collections (
+      id TEXT PRIMARY KEY, transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+      person_name TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount > 0), collected INTEGER NOT NULL DEFAULT 0,
+      receiving_account_id TEXT REFERENCES accounts(id), collected_date TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
     await this.database.execute(`CREATE TABLE IF NOT EXISTS tng_card (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1), account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id),
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
@@ -345,6 +361,8 @@ class SqliteStore extends SnapshotStore {
     await this.database.execute("CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date)");
     await this.database.execute("CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_id)");
     await this.database.execute("CREATE INDEX IF NOT EXISTS idx_transactions_effective ON transactions(effective_at)");
+    await this.database.execute("CREATE INDEX IF NOT EXISTS idx_collections_transaction ON expense_collections(transaction_id)");
+    await this.database.execute("CREATE INDEX IF NOT EXISTS idx_collections_account ON expense_collections(receiving_account_id)");
     await this.database.execute("CREATE INDEX IF NOT EXISTS idx_valuations_account ON valuations(account_id)");
     await this.database.execute(`CREATE TRIGGER IF NOT EXISTS remember_account_after_insert AFTER INSERT ON transactions BEGIN
       INSERT OR REPLACE INTO settings(key,value) VALUES ('lastAccountId',NEW.account_id); END`);
@@ -360,7 +378,7 @@ class SqliteStore extends SnapshotStore {
     await this.database.execute("DROP TABLE IF EXISTS restore_requests");
     await this.database.execute("CREATE TABLE restore_requests (payload TEXT NOT NULL)");
     await this.database.execute(`CREATE TRIGGER restore_from_json AFTER INSERT ON restore_requests BEGIN
-      DELETE FROM transactions; DELETE FROM valuations; DELETE FROM tng_card_checkpoints; DELETE FROM tng_cards;
+      DELETE FROM expense_collections; DELETE FROM transactions; DELETE FROM valuations; DELETE FROM tng_card_checkpoints; DELETE FROM tng_cards;
       DELETE FROM tng_checkpoints; DELETE FROM tng_card;
       DELETE FROM categories; DELETE FROM accounts; DELETE FROM settings;
       INSERT INTO accounts(id,name,type,opening_balance,color,created_at,updated_at)
@@ -373,6 +391,8 @@ class SqliteStore extends SnapshotStore {
         SELECT json_extract(value,'$.id'),json_extract(value,'$.cardId'),CAST(json_extract(value,'$.reportedBalance') AS INTEGER),json_extract(value,'$.effectiveAt'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.tngCheckpoints');
       INSERT INTO transactions(id,kind,amount,account_id,destination_account_id,category,date,effective_at,description,system_managed,tng_checkpoint_id,interval_start,interval_end,created_at,updated_at)
         SELECT json_extract(value,'$.id'),json_extract(value,'$.kind'),CAST(json_extract(value,'$.amount') AS INTEGER),json_extract(value,'$.accountId'),json_extract(value,'$.destinationAccountId'),json_extract(value,'$.category'),json_extract(value,'$.date'),json_extract(value,'$.effectiveAt'),json_extract(value,'$.description'),CAST(json_extract(value,'$.systemManaged') AS INTEGER),json_extract(value,'$.tngCheckpointId'),json_extract(value,'$.intervalStart'),json_extract(value,'$.intervalEnd'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.transactions');
+      INSERT INTO expense_collections(id,transaction_id,person_name,amount,collected,receiving_account_id,collected_date,created_at,updated_at)
+        SELECT json_extract(value,'$.id'),json_extract(value,'$.transactionId'),json_extract(value,'$.personName'),CAST(json_extract(value,'$.amount') AS INTEGER),CAST(json_extract(value,'$.collected') AS INTEGER),json_extract(value,'$.receivingAccountId'),json_extract(value,'$.collectedDate'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.expenseCollections');
       INSERT INTO valuations(id,account_id,value,date,note,created_at)
         SELECT json_extract(value,'$.id'),json_extract(value,'$.accountId'),CAST(json_extract(value,'$.value') AS INTEGER),json_extract(value,'$.date'),json_extract(value,'$.note'),json_extract(value,'$.createdAt') FROM json_each(NEW.payload,'$.data.valuations');
       INSERT INTO settings(key,value) VALUES ('currency',json_extract(NEW.payload,'$.data.settings.currency'));
@@ -383,9 +403,10 @@ class SqliteStore extends SnapshotStore {
 
   protected async loadSnapshot(): Promise<Snapshot> {
     await requireUnlocked();
-    const [accounts, rawTransactions, valuations, rawCategories, cards, tngCheckpoints, settingsRows] = await Promise.all([
+    const [accounts, rawTransactions, rawCollections, valuations, rawCategories, cards, tngCheckpoints, settingsRows] = await Promise.all([
       this.database.select<Account[]>("SELECT id,name,type,opening_balance AS openingBalance,color,created_at AS createdAt,updated_at AS updatedAt FROM accounts ORDER BY created_at"),
       this.database.select<Array<Omit<FinanceTransaction, "systemManaged"> & { systemManaged: number }>>(`SELECT id,kind,amount,account_id AS accountId,destination_account_id AS destinationAccountId,category,date,effective_at AS effectiveAt,description,system_managed AS systemManaged,tng_checkpoint_id AS tngCheckpointId,interval_start AS intervalStart,interval_end AS intervalEnd,created_at AS createdAt,updated_at AS updatedAt FROM transactions ORDER BY date DESC,created_at DESC`),
+      this.database.select<Array<Omit<ExpenseCollection, "collected"> & { collected: number }>>(`SELECT id,transaction_id AS transactionId,person_name AS personName,amount,collected,receiving_account_id AS receivingAccountId,collected_date AS collectedDate,created_at AS createdAt,updated_at AS updatedAt FROM expense_collections ORDER BY created_at,id`),
       this.database.select<Valuation[]>("SELECT id,account_id AS accountId,value,date,note,created_at AS createdAt FROM valuations ORDER BY date DESC,created_at DESC"),
       this.database.select<Array<Omit<Category, "hidden"> & { hidden: number }>>("SELECT id,name,kind,hidden,created_at AS createdAt FROM categories ORDER BY name COLLATE NOCASE"),
       this.database.select<TngCard[]>("SELECT id,account_id AS accountId,created_at AS createdAt,updated_at AS updatedAt FROM tng_cards ORDER BY created_at,id"),
@@ -396,6 +417,7 @@ class SqliteStore extends SnapshotStore {
     return {
       accounts,
       transactions: rawTransactions.map((item) => ({ ...item, systemManaged: Boolean(item.systemManaged) })),
+      expenseCollections: rawCollections.map((item) => ({ ...item, collected: Boolean(item.collected) })),
       valuations,
       categories: rawCategories.map((item) => ({ ...item, hidden: Boolean(item.hidden) })),
       tngCards: cards, tngCheckpoints,
@@ -405,7 +427,7 @@ class SqliteStore extends SnapshotStore {
 
   protected async saveSnapshot(snapshot: Snapshot) {
     await requireUnlocked();
-    const backup: QianLaiBackup = { format: "qianlai-backup", version: 5, exportedAt: new Date().toISOString(), data: snapshot };
+    const backup: QianLaiBackup = { format: "qianlai-backup", version: 6, exportedAt: new Date().toISOString(), data: snapshot };
     await this.database.execute("INSERT INTO restore_requests(payload) VALUES (?)", [JSON.stringify(backup)]);
   }
 }

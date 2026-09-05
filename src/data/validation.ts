@@ -8,6 +8,8 @@ import {
   type Category,
   type CategoryInput,
   type FinanceTransaction,
+  type ExpenseCollection,
+  type ExpenseCollectionInput,
   type QianLaiBackup,
   type Snapshot,
   type TngCheckpointInput,
@@ -49,6 +51,24 @@ export function validateTransaction(input: TransactionInput, accountIds: Set<str
   } else if (!input.category?.trim()) {
     throw new Error("Category is required.");
   }
+}
+
+export function validateExpenseCollections(input: TransactionInput, collections: ExpenseCollectionInput[], accountIds: Set<string>): void {
+  if (collections.length && input.kind !== "expense") throw new Error("Remove collection rows before changing the transaction type.");
+  const ids = new Set<string>(); let total = 0;
+  for (const row of collections) {
+    if (row.id && ids.has(row.id)) throw new Error("The collection list contains a duplicate row.");
+    if (row.id) ids.add(row.id);
+    if (!row.personName.trim()) throw new Error("Enter a name for every collection row.");
+    if (row.personName.trim().length > 80) throw new Error("Collection names can contain at most 80 characters.");
+    if (!Number.isSafeInteger(row.amount) || row.amount <= 0) throw new Error("Every collection amount must be greater than zero.");
+    total += row.amount;
+    if (row.collected && (!row.receivingAccountId || !accountIds.has(row.receivingAccountId) || !row.collectedDate || !datePattern.test(row.collectedDate))) {
+      throw new Error("Choose a valid receiving account and collection date.");
+    }
+    if (!row.collected && (row.receivingAccountId !== null || row.collectedDate !== null)) throw new Error("An uncollected row cannot contain receipt details.");
+  }
+  if (total > input.amount) throw new Error("Total collection amounts cannot exceed the original expense.");
 }
 
 export function validateValuation(input: ValuationInput, accountIds: Set<string>): void {
@@ -110,6 +130,10 @@ export function upgradeBackup(value: unknown): unknown {
     data.accounts = (data.accounts || []).map((account: Record<string, unknown>) => ({ ...account, color: "#166534" }));
     candidate.version = 5;
   }
+  if (candidate.version === 5) {
+    data.expenseCollections = [];
+    candidate.version = 6;
+  }
   return candidate;
 }
 
@@ -117,12 +141,12 @@ export function validateBackup(value: unknown): QianLaiBackup {
   const upgraded = upgradeBackup(value);
   if (!upgraded || typeof upgraded !== "object") throw new Error("This file is not a QianLai backup.");
   const backup = upgraded as QianLaiBackup;
-  if (backup.format !== "qianlai-backup" || backup.version !== 5 || !backup.data) {
+  if (backup.format !== "qianlai-backup" || backup.version !== 6 || !backup.data) {
     throw new Error("This backup format is not supported.");
   }
   const data = backup.data as Snapshot;
   if (!Array.isArray(data.accounts) || !Array.isArray(data.transactions) || !Array.isArray(data.valuations)
-      || !Array.isArray(data.categories) || !Array.isArray(data.tngCards) || !Array.isArray(data.tngCheckpoints)) {
+      || !Array.isArray(data.expenseCollections) || !Array.isArray(data.categories) || !Array.isArray(data.tngCards) || !Array.isArray(data.tngCheckpoints)) {
     throw new Error("The backup is incomplete.");
   }
   const accountIds = new Set<string>();
@@ -186,6 +210,16 @@ export function validateBackup(value: unknown): QianLaiBackup {
       generatedCheckpoints.add(transaction.tngCheckpointId);
     }
     transactionIds.add(transaction.id);
+  }
+  const collectionIds = new Set<string>();
+  for (const collection of data.expenseCollections as ExpenseCollection[]) {
+    const transaction = data.transactions.find((item) => item.id === collection.transactionId);
+    if (!collection.id || collectionIds.has(collection.id) || !transaction || transaction.kind !== "expense" || transaction.systemManaged) throw new Error("The backup has an invalid expense collection.");
+    if (typeof collection.createdAt !== "string" || typeof collection.updatedAt !== "string" || typeof collection.collected !== "boolean") throw new Error("The backup has invalid collection metadata.");
+    validateExpenseCollections(transaction, [collection], new Set(data.accounts.filter((item) => item.type === "liquid").map((item) => item.id))); collectionIds.add(collection.id);
+  }
+  for (const transaction of data.transactions.filter((item) => item.kind === "expense")) {
+    validateExpenseCollections(transaction, data.expenseCollections.filter((item) => item.transactionId === transaction.id), new Set(data.accounts.filter((item) => item.type === "liquid").map((item) => item.id)));
   }
   const valuationIds = new Set<string>();
   for (const valuation of data.valuations) {

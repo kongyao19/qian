@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Check, ChevronDown, Plus, Search, Trash2 } from "lucide-react";
 import type {
-  Account, AccountInput, AccountType, Category, CategoryKind, FinanceTransaction, Snapshot,
+  Account, AccountInput, AccountType, Category, CategoryKind, ExpenseCollectionInput, FinanceTransaction, Snapshot,
   TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput, TransactionKind, ValuationInput,
 } from "../data/types";
 import { DEFAULT_EXPENSE_CATEGORIES } from "../data/types";
@@ -10,6 +10,7 @@ import { errorMessage, localDateTimeInput, moneyInput, normalizeLocalDateTime, p
 import { Button, Dialog, Field, Input, MoneyInput, Segmented, Select, Textarea } from "./ui";
 
 type AsyncSubmit<T> = (input: T) => Promise<void>;
+type CollectionDraft = Omit<ExpenseCollectionInput, "amount"> & { key: string; amount: string };
 
 export function accountDialogType(account: Account | null | undefined, creationDefault: AccountType): AccountType {
   return account?.type || creationDefault;
@@ -156,6 +157,7 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
   const [category, setCategory] = useState(""); const [date, setDate] = useState(todayIso());
   const [effectiveAt, setEffectiveAt] = useState(localDateTimeInput());
   const [description, setDescription] = useState(""); const [error, setError] = useState("");
+  const [collections, setCollections] = useState<CollectionDraft[]>([]);
   const [saving, setSaving] = useState(false); const [confirmDelete, setConfirmDelete] = useState(false);
   const amountRef = useRef<HTMLInputElement>(null);
   const availableAccounts = useMemo(() => standardTransactionAccounts(snapshot, transaction, tngTiming), [snapshot.accounts, snapshot.tngCards, transaction, tngTiming]);
@@ -172,9 +174,11 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
     setCategory(transactionCategoryOnOpen(transaction)); setDate(transaction?.date || todayIso());
     setEffectiveAt(transaction?.effectiveAt?.slice(0, 16) || (transaction ? `${transaction.date}T12:00` : localDateTimeInput()));
     setDescription(transaction?.description || ""); setError(""); setConfirmDelete(false);
+    setCollections(transaction ? snapshot.expenseCollections.filter((item) => item.transactionId === transaction.id).map((item) => ({ key: item.id, id: item.id, personName: item.personName, amount: moneyInput(item.amount), collected: item.collected, receivingAccountId: item.receivingAccountId, collectedDate: item.collectedDate })) : []);
     window.setTimeout(() => amountRef.current?.focus(), 50);
   }, [open, transaction, fixedKind, fixedAccountId, fixedDestinationId, initialKind, initialDestinationId, preferredAccount, availableAccounts]);
   function changeKind(next: TransactionKind) {
+    if (collections.length && next !== "expense") { setError("Remove collection rows before changing the transaction type."); return; }
     setKind(next);
     if (next === "transfer") {
       setAccountId(fixedAccountId || "");
@@ -193,11 +197,19 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
     if (tngTiming && !effectiveAt) return setError("Choose when this TNG movement occurred.");
     if (kind === "transfer" && (!destinationId || accountId === destinationId)) return setError("Choose two different accounts for a transfer.");
     if (kind !== "transfer" && !category.trim()) return setError("Choose or create a category.");
+    const collectionInputs: ExpenseCollectionInput[] = [];
+    for (const row of collections) {
+      const rowAmount = parseMoney(row.amount);
+      if (!row.personName.trim()) return setError("Enter a name for every collection row.");
+      if (rowAmount === null || rowAmount <= 0) return setError("Every collection amount must be greater than zero.");
+      collectionInputs.push({ id: row.id, personName: row.personName, amount: rowAmount, collected: row.collected, receivingAccountId: row.collected ? row.receivingAccountId || accountId : null, collectedDate: row.collected ? row.collectedDate || todayIso() : null });
+    }
+    if (collectionInputs.reduce((sum, row) => sum + row.amount, 0) > minor) return setError("Total collection amounts cannot exceed the original expense.");
     setSaving(true); setError("");
     try {
       await onSubmit({ kind, amount: minor, accountId, destinationAccountId: kind === "transfer" ? destinationId : null,
         category: kind === "transfer" ? null : category, date: tngTiming ? effectiveAt.slice(0, 10) : date,
-        effectiveAt: tngTiming ? normalizeLocalDateTime(effectiveAt) : null, description: description || null });
+        effectiveAt: tngTiming ? normalizeLocalDateTime(effectiveAt) : null, description: description || null, collections: kind === "expense" ? collectionInputs : [] });
       onOpenChange(false);
     } catch (reason) { setError(errorMessage(reason, "Could not save the transaction.")); }
     finally { setSaving(false); }
@@ -210,9 +222,13 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
   }
   const sourceName = snapshot.accounts.find((item) => item.id === accountId)?.name;
   const destinationName = snapshot.accounts.find((item) => item.id === destinationId)?.name;
+  const addCollection = () => setCollections((items) => [...items, { key: `draft_${Date.now()}_${items.length}`, personName: "", amount: "", collected: false, receivingAccountId: null, collectedDate: null }]);
+  const updateCollection = (key: string, input: Partial<CollectionDraft>) => setCollections((items) => items.map((item) => item.key === key ? { ...item, ...input } : item));
+  const removeCollection = (row: CollectionDraft) => { if (row.collected && !window.confirm(`Remove ${row.personName || "this person"}? The linked collection credit will be reversed.`)) return; setCollections((items) => items.filter((item) => item.key !== row.key)); };
+  const toggleCollected = (row: CollectionDraft, collected: boolean) => updateCollection(row.key, { collected, receivingAccountId: collected ? row.receivingAccountId || accountId : row.receivingAccountId, collectedDate: collected ? row.collectedDate || todayIso() : row.collectedDate });
   return <Dialog open={open} onOpenChange={(value) => !saving && onOpenChange(value)} title={transaction ? "Edit transaction" : tngTiming ? fixedKind === "transfer" ? "Reload TNG card" : fixedKind === "expense" ? "Add TNG expense" : "Add TNG card movement" : "Add cash transaction"}
-    description={tngTiming ? "Use the time the movement happened so TNG balance intervals stay accurate." : undefined}
-    footer={confirmDelete ? <><p className="mr-auto text-sm text-red-700">Delete this permanently?</p><Button variant="secondary" onClick={() => setConfirmDelete(false)} disabled={saving}>Keep it</Button><Button variant="danger" onClick={remove} disabled={saving}>Yes, delete</Button></> : <>{transaction && onDelete && <Button className="mr-auto" type="button" variant="ghost" onClick={() => setConfirmDelete(true)} disabled={saving}><Trash2 size={16} /> Delete</Button>}<Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="transaction-form" disabled={saving}>{saving ? "Saving…" : transaction ? "Save changes" : "Save transaction"}</Button></>}>
+    description={tngTiming ? "Use the time the movement happened so TNG balance intervals stay accurate." : undefined} width={kind === "expense" ? "lg" : "md"}
+    footer={confirmDelete ? <><p className="mr-auto text-sm text-red-700">{collections.some((item) => item.collected) ? "Delete the expense and reverse its collection credits?" : "Delete this permanently?"}</p><Button variant="secondary" onClick={() => setConfirmDelete(false)} disabled={saving}>Keep it</Button><Button variant="danger" onClick={remove} disabled={saving}>Yes, delete</Button></> : <>{transaction && onDelete && <Button className="mr-auto" type="button" variant="ghost" onClick={() => setConfirmDelete(true)} disabled={saving}><Trash2 size={16} /> Delete</Button>}<Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="transaction-form" disabled={saving}>{saving ? "Saving…" : transaction ? "Save changes" : "Save transaction"}</Button></>}>
     <form id="transaction-form" onSubmit={submit} className="form-stack">
       {!fixedKind && <Segmented value={kind} onChange={changeKind} ariaLabel="Transaction type" options={[{ value: "expense", label: "Expense" }, { value: "income", label: "Income" }, { value: "transfer", label: "Transfer" }]} />}
       <div className="form-grid">
@@ -225,6 +241,7 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
       {kind === "transfer" ? <><div className="transfer-preview"><span>{sourceName || "From"}</span><ArrowRight size={16} /><span>{destinationName || "To"}</span></div><Field label="To account" htmlFor="destination-account"><Select id="destination-account" value={destinationId} disabled={!!fixedDestinationId} onChange={(e) => setDestinationId(e.target.value)}><option value="" disabled>Choose a destination</option>{availableAccounts.filter((item) => item.id !== accountId).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field></>
       : <Field label="Category" htmlFor="transaction-category"><CategoryPicker id="transaction-category" kind={kind} categories={snapshot.categories} value={category} onChange={setCategory} onCreate={onCreateCategory} currentHistorical={transaction?.category} /></Field>}
       <Field label="Description (optional)" htmlFor="transaction-description"><Textarea id="transaction-description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Add a short note" maxLength={240} /></Field>
+      {kind === "expense" && <section className="collection-editor"><div className="collection-editor-heading"><div><strong>Collect from others</strong><span>Optional</span></div><Button type="button" size="sm" variant="secondary" onClick={addCollection}><Plus size={14} /> Add person</Button></div>{collections.length > 0 && <div className="collection-rows">{collections.map((row) => <div className="collection-row" key={row.key}><div className="collection-row-main"><Input aria-label="Person name" value={row.personName} onChange={(event) => updateCollection(row.key, { personName: event.target.value })} placeholder="Name" maxLength={80} /><MoneyInput aria-label={`Amount to collect from ${row.personName || "person"}`} value={row.amount} onValueChange={(value) => updateCollection(row.key, { amount: value })} onRejectedPaste={setError} /><label className="collection-check"><input type="checkbox" checked={row.collected} onChange={(event) => toggleCollected(row, event.target.checked)} /><span>Collected</span></label><button type="button" className="collection-remove" onClick={() => removeCollection(row)} aria-label={`Remove ${row.personName || "collection row"}`}><Trash2 size={15} /></button></div>{row.collected && <div className="collection-received"><span>Received into</span><Select aria-label={`Receiving account for ${row.personName || "collection"}`} value={row.receivingAccountId || accountId} onChange={(event) => updateCollection(row.key, { receivingAccountId: event.target.value })}>{snapshot.accounts.filter((item) => item.type === "liquid").map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select><Input aria-label={`Collection date for ${row.personName || "collection"}`} type="date" value={row.collectedDate || todayIso()} onChange={(event) => updateCollection(row.key, { collectedDate: event.target.value })} /></div>}</div>)}</div>}</section>}
       {error && <div className="form-error" role="alert">{error}</div>}
     </form>
   </Dialog>;

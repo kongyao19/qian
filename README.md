@@ -9,12 +9,13 @@ QianLai is a private, offline personal-finance desktop app for Windows. It track
 - User-created financial accounts with opening balances and complete activity histories
 - Dedicated Income, Expenses, and Transactions histories with combined filters and separate totals
 - Expense, income, and atomic transfer entry with edit/delete support
+- Optional per-expense collection checklists with linked reimbursements, outstanding flags, and receiving-account tracking
 - Multiple shared TNG cards with independent reported-balance checkpoints, reload transfers, personal expenses, and inferred family usage
 - Searchable expense and income categories with inline creation plus dashboard-based rename, archive, restore, and removal
 - Accessible account color presets used on account cards and account indicators
 - Absolute valuation updates for investments, kept out of income and expenses
 - One configurable display currency; every amount is stored as integer minor units
-- Complete, versioned JSON backup export and validated, transactional restore
+- Complete, versioned JSON backup export and validated, transactional restore, including expense collections
 - Locally bundled Manrope font, Lucide icons, and application icons
 
 The desktop database is created at `data/qianlai.db`. The path is intentionally anchored to this repository at compile time, so no live financial data is written to an app-data or cloud folder. `data/` is ignored by Git.

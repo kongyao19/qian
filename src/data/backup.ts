@@ -4,7 +4,7 @@ import { validateBackup } from "./validation";
 export function createBackup(snapshot: Snapshot): QianLaiBackup {
   return {
     format: "qianlai-backup",
-    version: 5,
+    version: 6,
     exportedAt: new Date().toISOString(),
     data: structuredClone(snapshot),
   };

@@ -52,6 +52,20 @@ export interface FinanceTransaction {
   updatedAt: string;
 }
 
+export interface ExpenseCollection {
+  id: string;
+  transactionId: string;
+  personName: string;
+  amount: number;
+  collected: boolean;
+  receivingAccountId: string | null;
+  collectedDate: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ExpenseCollectionInput = Pick<ExpenseCollection, "personName" | "amount" | "collected" | "receivingAccountId" | "collectedDate"> & { id?: string };
+
 export interface Valuation {
   id: string;
   accountId: string;
@@ -85,6 +99,7 @@ export interface Settings {
 export interface Snapshot {
   accounts: Account[];
   transactions: FinanceTransaction[];
+  expenseCollections: ExpenseCollection[];
   valuations: Valuation[];
   categories: Category[];
   tngCards: TngCard[];
@@ -97,7 +112,7 @@ export type CategoryInput = Pick<Category, "name" | "kind">;
 export type TransactionInput = Pick<
   FinanceTransaction,
   "kind" | "amount" | "accountId" | "destinationAccountId" | "category" | "date" | "effectiveAt" | "description"
->;
+> & { collections?: ExpenseCollectionInput[] };
 export type ValuationInput = Pick<Valuation, "accountId" | "value" | "date" | "note">;
 export type TngCheckpointInput = Pick<TngCheckpoint, "reportedBalance" | "effectiveAt">;
 export type TngSetupInput = {
@@ -107,7 +122,7 @@ export type TngSetupInput = {
 
 export interface QianLaiBackup {
   format: "qianlai-backup";
-  version: 5;
+  version: 6;
   exportedAt: string;
   data: Snapshot;
 }

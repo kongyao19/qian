@@ -46,6 +46,7 @@ export function analyzeTngCard(snapshot: Snapshot, cardId: string): TngInterval[
     `${a.effectiveAt}|${a.createdAt}|${a.id}`.localeCompare(`${b.effectiveAt}|${b.createdAt}|${b.id}`),
   );
   const explicit = snapshot.transactions.filter((item) => touchesCard(item, accountId) && !item.systemManaged);
+  const reimbursements = snapshot.expenseCollections.filter((item) => item.collected && item.receivingAccountId === accountId && item.collectedDate);
   return checkpoints.slice(1).map((checkpoint, index) => {
     const previous = checkpoints[index];
     const intervalTransactions = explicit.filter((item) => {
@@ -64,6 +65,10 @@ export function analyzeTngCard(snapshot: Snapshot, cardId: string): TngInterval[
       const delta = movement(item, accountId);
       if (delta > 0) inflows += delta;
       else outflows += -delta;
+    }
+    for (const collection of reimbursements) {
+      const at = `${collection.collectedDate}T12:00:00`;
+      if (at > previous.effectiveAt && at <= checkpoint.effectiveAt) inflows += collection.amount;
     }
     const familySpending = previous.reportedBalance + inflows - outflows - checkpoint.reportedBalance;
     const status: TngIntervalStatus = ambiguousTransactionIds.length

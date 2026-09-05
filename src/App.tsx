@@ -13,7 +13,7 @@ import { Button, Dialog, Field, Input, Spinner } from "./components/ui";
 type View = { name: "dashboard" } | { name: "accounts"; filter?: AccountType } | { name: "account"; id: string } | { name: "income" | "expenses" | "transactions"; month?: string } | { name: "tng" } | { name: "backup" };
 type Toast = { id: number; message: string; type: "success" | "error" };
 
-const emptySnapshot: Snapshot = { accounts: [], transactions: [], valuations: [], categories: [], tngCards: [], tngCheckpoints: [], settings: { currency: "MYR", lastAccountId: null } };
+const emptySnapshot: Snapshot = { accounts: [], transactions: [], expenseCollections: [], valuations: [], categories: [], tngCards: [], tngCheckpoints: [], settings: { currency: "MYR", lastAccountId: null } };
 
 export default function App() {
   const [store, setStore] = useState<DataStore | null>(null);

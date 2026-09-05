@@ -125,6 +125,7 @@
   .transaction-copy { @apply flex min-w-0 flex-col gap-0.5; }
   .transaction-copy strong { @apply truncate text-xs font-bold; }
   .transaction-copy span { @apply truncate text-[10px] text-muted; }
+  .to-collect-flag { @apply ml-2 inline-flex rounded-full bg-amber-100 px-2 py-0.5 not-italic font-bold text-amber-800; }
   .transaction-date { @apply text-right text-[10px] text-muted; }
   .transaction-amount { @apply text-right text-xs font-extrabold; }
   .transaction-filters { @apply p-4; }
@@ -222,6 +223,29 @@
   .form-stack { @apply space-y-4; }
   .form-grid { @apply grid grid-cols-2 gap-3; }
   .form-error { @apply rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-semibold text-red-700; }
+  .collection-editor { @apply rounded-2xl border border-line bg-[#fafaf7] p-3; }
+  .collection-editor-heading { @apply flex items-center justify-between gap-3; }
+  .collection-editor-heading > div { @apply flex items-baseline gap-2; }
+  .collection-editor-heading strong { @apply text-xs font-extrabold; }
+  .collection-editor-heading span { @apply text-[9px] font-bold uppercase tracking-[.08em] text-muted; }
+  .collection-rows { @apply mt-3 space-y-2; }
+  .collection-row { @apply rounded-xl border border-line bg-white p-2.5; }
+  .collection-row-main { @apply grid grid-cols-[minmax(0,1fr)_120px_auto_32px] items-center gap-2; }
+  .collection-check { @apply flex items-center gap-1.5 whitespace-nowrap text-[10px] font-bold text-muted; }
+  .collection-check input, .collection-detail-row input { @apply h-4 w-4 accent-emerald-600; }
+  .collection-remove { @apply grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400; }
+  .collection-received { @apply mt-2 grid grid-cols-[auto_minmax(0,1fr)_140px] items-center gap-2 border-t border-line pt-2; }
+  .collection-received > span { @apply text-[9px] font-bold uppercase tracking-[.06em] text-muted; }
+  .collection-received .field { @apply h-9 text-xs; }
+  .collection-detail { @apply mt-5 rounded-xl border border-line bg-[#fafaf7] p-3; }
+  .collection-detail-heading { @apply mb-2 flex items-center justify-between gap-3; }
+  .collection-detail-heading strong { @apply text-xs font-extrabold; }
+  .collection-detail-heading span { @apply rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-800; }
+  .collection-detail-row { @apply grid grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2 border-t border-line py-2.5 first:border-0; }
+  .collection-detail-row > span { @apply flex min-w-0 flex-col; }
+  .collection-detail-row strong { @apply truncate text-xs; }
+  .collection-detail-row small { @apply truncate text-[9px] text-muted; }
+  .collection-detail-row b { @apply text-xs; }
   .segmented { @apply grid grid-cols-3 rounded-xl bg-[#eeeee9] p-1; }
   .segment { @apply rounded-lg py-2 text-xs font-bold text-muted transition-colors; }
   .segment-active { @apply bg-white text-ink shadow-sm; }
@@ -365,6 +389,10 @@
   .filter-tabs { width: 100%; overflow-x: auto; }
   .filter-tabs button { white-space: nowrap; }
   .form-grid { grid-template-columns: 1fr; }
+  .collection-row-main { grid-template-columns: 1fr 110px 32px; }
+  .collection-check { grid-column: 1 / 3; }
+  .collection-remove { grid-column: 3; grid-row: 1; }
+  .collection-received { grid-template-columns: 1fr; }
   .filter-grid, .category-groups { grid-template-columns: 1fr; }
   .search-filter { grid-column: auto; }
   .transaction-totals.three { grid-template-columns: 1fr; }
