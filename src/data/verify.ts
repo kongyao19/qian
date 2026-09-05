@@ -5,6 +5,7 @@ import { parseMoney } from "../lib/utils";
 import { createBackup, parseBackup } from "./backup";
 import { changePassword, initializeAppLock, requireUnlocked, setupPassword, unlockApp } from "./auth";
 import { accountBalance, balancesByAccount, investmentMoneyIn, monthTotals } from "./calculations";
+import { defaultCurrencies, toMyr } from "./currency";
 import { BrowserStore } from "./store";
 import { analyzeTng } from "./tng";
 import type { Account, FinanceTransaction, Snapshot, Valuation } from "./types";
@@ -44,8 +45,9 @@ equal(accountDialogType(null, "liquid"), "liquid", "general location defaults ne
 equal(transactionCategoryOnOpen(null), "", "new transaction starts without a category selection");
 
 const createdAt = "2026-01-01T00:00:00.000Z";
-const liquid = (id: string, openingBalance: number): Account => ({ id, name: id, type: "liquid", openingBalance, color: "#166534", createdAt, updatedAt: createdAt });
+const liquid = (id: string, openingBalance: number): Account => ({ id, name: id, type: "liquid", openingBalance, color: "#166534", currencyCode: "MYR", currentRate: 100, rateUpdatedAt: createdAt, createdAt, updatedAt: createdAt });
 const transaction = (input: Partial<FinanceTransaction> & Pick<FinanceTransaction, "id" | "kind" | "amount" | "accountId" | "date">): FinanceTransaction => ({
+  rate: 100, myrAmount: input.amount, destinationAmount: input.kind === "transfer" ? input.amount : null, destinationMyrAmount: input.kind === "transfer" ? input.amount : null,
   destinationAccountId: null, category: input.kind === "transfer" ? null : "Food", effectiveAt: null, description: null,
   systemManaged: false, tngCheckpointId: null, intervalStart: null, intervalEnd: null, createdAt, updatedAt: createdAt, ...input,
 });
@@ -56,7 +58,7 @@ const ledger = [
   transaction({ id: "transfer", kind: "transfer", amount: 25_00, accountId: "a", destinationAccountId: "b", date: "2026-01-04" }),
 ];
 const snapshot: Snapshot = {
-  accounts: [a, b], transactions: ledger, expenseCollections: [], valuations: [], tngCards: [], tngCheckpoints: [],
+  currencies: defaultCurrencies(createdAt), accounts: [a, b], transactions: ledger, expenseCollections: [], valuations: [], tngCards: [], tngCheckpoints: [],
   categories: [{ id: "food", name: "Food", kind: "expense", hidden: false, createdAt }, { id: "salary", name: "Salary", kind: "income", hidden: false, createdAt }],
   settings: { currency: "MYR", lastAccountId: "a" },
 };
@@ -199,15 +201,17 @@ await restoreTarget.restore(createBackup(state));
 equal(await restoreTarget.getSnapshot(), state, "complete restore retains categories and TNG reconciliation data");
 const legacy = { format: "qianlai-backup", version: 1, exportedAt: createdAt, data: { accounts: [a], transactions: [transaction({ id: "old", kind: "expense", amount: 100, accountId: "a", date: "2026-01-01", category: "Others" })].map(({ effectiveAt: _e, systemManaged: _s, tngCheckpointId: _t, intervalStart: _i, intervalEnd: _n, ...item }) => item), valuations: [], settings: { currency: "MYR", lastAccountId: null } } };
 const migrated = parseBackup(JSON.stringify(legacy));
-equal(migrated.version, 6, "version 1 backup migrates non-destructively");
+equal(migrated.version, 7, "version 1 backup migrates non-destructively");
 equal(migrated.data.categories.find((item) => item.name === "Others")?.hidden, true, "historical generic category is retained but hidden");
 ok(!migrated.data.categories.some((item) => item.name === "Other"), "unused generic category is not seeded");
 const version3WithOther = { ...createBackup(state), version: 3, data: { ...state, accounts: state.accounts.map((item, index) => index === 0 ? { ...item, type: "other" } : item) } };
 equal(parseBackup(JSON.stringify(version3WithOther)).data.accounts[0].type, "investment", "version 3 other assets migrate into investments");
+equal(migrated.data.accounts[0].currencyCode, "MYR", "legacy accounts migrate to MYR");
+equal(migrated.data.transactions[0].myrAmount, migrated.data.transactions[0].amount, "legacy transaction values remain unchanged in MYR");
 
 const collectionStore = new BrowserStore(); await collectionStore.initialize();
 await collectionStore.restore(createBackup({
-  accounts: [a, b], transactions: [], expenseCollections: [], valuations: [], tngCards: [], tngCheckpoints: [],
+  currencies: defaultCurrencies(createdAt), accounts: [a, b], transactions: [], expenseCollections: [], valuations: [], tngCards: [], tngCheckpoints: [],
   categories: [{ id: "food", name: "Food", kind: "expense", hidden: false, createdAt }],
   settings: { currency: "MYR", lastAccountId: null },
 }));
@@ -249,5 +253,34 @@ await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amo
 equal(balancesByAccount(await collectionStore.getSnapshot()), { a: 10_00, b: 20_00 }, "removing checked rows reverses their linked credits");
 await collectionStore.deleteTransaction(sharedExpense.id);
 equal(balancesByAccount(await collectionStore.getSnapshot()), { a: 100_00, b: 20_00 }, "deleting the expense reverses its payment and linked collections");
+
+const currencyStore = new BrowserStore(); await currencyStore.initialize();
+await currencyStore.restore(createBackup(snapshot));
+const usd = await currencyStore.createAccount({ name: "USD wallet", type: "liquid", openingBalance: 100_00, color: "#1d4ed8", currencyCode: "USD", currentRate: 435 });
+let currencyState = await currencyStore.getSnapshot();
+equal(toMyr(currencyState.accounts.find((item) => item.id === usd.id)!.openingBalance, 435), 435_00, "foreign opening balance converts to MYR sen");
+const foreignIncome = await currencyStore.createTransaction({ kind: "income", amount: 10_00, rate: 430, accountId: usd.id, destinationAccountId: null, category: "Salary", date: "2026-01-20", effectiveAt: null, description: "Foreign income" });
+equal(foreignIncome.myrAmount, 43_00, "foreign income stores its MYR rate snapshot");
+const historicalBeforeRateChange = monthTotals(await currencyStore.getSnapshot(), "2026-01").income;
+await currencyStore.updateAccountRate(usd.id, 500);
+currencyState = await currencyStore.getSnapshot();
+equal(monthTotals(currencyState, "2026-01").income, historicalBeforeRateChange, "current rate changes do not rewrite historical reports");
+equal(toMyr(balancesByAccount(currencyState)[usd.id], currencyState.accounts.find((item) => item.id === usd.id)!.currentRate), 550_00, "current MYR balance uses the latest account rate");
+const crossTransfer = await currencyStore.createTransaction({ kind: "transfer", amount: 10_00, rate: 500, destinationAmount: 48_00, accountId: usd.id, destinationAccountId: "a", category: null, date: "2026-01-21", effectiveAt: null, description: "Exchange" });
+equal([crossTransfer.amount, crossTransfer.destinationAmount], [10_00, 48_00], "cross-currency transfer preserves sent and received amounts");
+equal(balancesByAccount(await currencyStore.getSnapshot())["a"], 160_66, "cross-currency transfer credits the destination native amount");
+const custom = await currencyStore.createCurrency({ code: "nzd", name: " New Zealand Dollar ", symbol: " NZ$ " });
+equal([custom.code, custom.name, custom.symbol], ["NZD", "New Zealand Dollar", "NZ$"], "custom currency values are normalized");
+await currencyStore.setCurrencyArchived("NZD", true);
+equal((await currencyStore.getSnapshot()).currencies.find((item) => item.code === "NZD")?.archived, true, "custom currency can be archived");
+await currencyStore.deleteCurrency("SGD");
+ok(!(await currencyStore.getSnapshot()).currencies.some((item) => item.code === "SGD"), "unused built-in currency can be removed");
+await rejects(() => currencyStore.deleteCurrency("MYR"), "protected reporting currency", "MYR cannot be removed");
+await rejects(() => currencyStore.deleteCurrency("USD"), "used by an account", "a currency in use cannot be removed");
+equal(toMyr(1, 435), 4, "MYR conversion uses consistent nearest-sen rounding");
+const currencyRestart = new BrowserStore(); await currencyRestart.initialize();
+equal((await currencyRestart.getSnapshot()).accounts.find((item) => item.id === usd.id)?.currentRate, 500, "currency rates persist across restart");
+const currencyRestore = new BrowserStore(); await currencyRestore.initialize(); await currencyRestore.restore(createBackup(await currencyStore.getSnapshot()));
+equal((await currencyRestore.getSnapshot()).transactions.find((item) => item.id === foreignIncome.id)?.rate, 430, "backup restore preserves transaction rate snapshots");
 
 console.log(`Qian verification passed: ${checks} focused checks.`);

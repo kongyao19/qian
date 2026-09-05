@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ArchiveRestore, CreditCard, Eye, EyeOff, HandCoins, LayoutDashboard, List, Plus, ReceiptText, Settings2, ShoppingBag, WalletCards, X } from "lucide-react";
+import { CreditCard, Eye, EyeOff, HandCoins, LayoutDashboard, List, Plus, ReceiptText, Settings2, ShoppingBag, WalletCards, X } from "lucide-react";
 import { changePassword, initializeAppLock, setupPassword, unlockApp } from "./data/auth";
 import { createBackup, parseBackup } from "./data/backup";
 import { getStore, readBackupFile, writeBackupFile } from "./data/store";
 import { analyzeTng } from "./data/tng";
-import type { Account, AccountInput, AccountType, Category, CategoryKind, DataStore, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput, TransactionKind, Valuation, ValuationInput } from "./data/types";
+import type { Account, AccountInput, AccountType, Category, CategoryKind, CurrencyDefinition, DataStore, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput, TransactionKind, Valuation, ValuationInput } from "./data/types";
+import { defaultCurrencies } from "./data/currency";
 import { currentMonth, errorMessage } from "./lib/utils";
 import { AccountDialog, TngCheckpointDialog, TngSetupDialog, TransactionDialog, ValuationDialog } from "./components/forms";
 import { AccountDetailView, AccountsView, BackupView, DashboardView, TngCardView, TransactionDetailDialog, TransactionsView } from "./components/views";
@@ -13,7 +14,7 @@ import { Button, Dialog, Field, Input, Spinner } from "./components/ui";
 type View = { name: "dashboard" } | { name: "accounts"; filter?: AccountType } | { name: "account"; id: string } | { name: "income" | "expenses" | "transactions"; month?: string } | { name: "tng" } | { name: "backup" };
 type Toast = { id: number; message: string; type: "success" | "error" };
 
-const emptySnapshot: Snapshot = { accounts: [], transactions: [], expenseCollections: [], valuations: [], categories: [], tngCards: [], tngCheckpoints: [], settings: { currency: "MYR", lastAccountId: null } };
+const emptySnapshot: Snapshot = { currencies: defaultCurrencies(), accounts: [], transactions: [], expenseCollections: [], valuations: [], categories: [], tngCards: [], tngCheckpoints: [], settings: { currency: "MYR", lastAccountId: null } };
 
 export default function App() {
   const [store, setStore] = useState<DataStore | null>(null);
@@ -77,6 +78,12 @@ export default function App() {
     else await store.createAccount(input);
     await refresh(); notify(accountDialog.account ? "Account updated." : "Account added.");
   }
+  async function createCurrency(input: Pick<CurrencyDefinition, "code" | "name" | "symbol">) {
+    if (!store) throw new Error("Data store is not ready.");
+    const currency = await store.createCurrency(input); await refresh(); notify("Currency added."); return currency;
+  }
+  async function archiveCurrency(code: string, archived: boolean) { if (!store) return; await store.setCurrencyArchived(code, archived); await refresh(); notify(archived ? "Currency archived." : "Currency restored."); }
+  async function deleteCurrency(code: string) { if (!store) return; await store.deleteCurrency(code); await refresh(); notify("Currency removed."); }
   async function saveTransaction(input: TransactionInput) {
     if (!store) return;
     if (transactionDialog.transaction) await store.updateTransaction(transactionDialog.transaction.id, input);
@@ -145,12 +152,6 @@ export default function App() {
     try { await store.restore(pendingBackup); await refresh(); setPendingBackup(null); setView({ name: "dashboard" }); notify("Backup restored successfully."); }
     catch (error) { notify(errorMessage(error, "Restore failed. Your existing data was kept."), "error"); }
   }
-  async function updateCurrency(currency: string) {
-    if (!store) return;
-    try { await store.updateSettings({ currency }); await refresh(); notify(`Currency changed to ${currency}.`); }
-    catch (error) { notify(errorMessage(error, "Could not update currency."), "error"); }
-  }
-
   if (access !== "unlocked" && status !== "error") return <AccessGate mode={access} onReady={accessGranted} />;
   if (status === "loading") return <div className="app-state"><div className="brand-mark large"><span>Q</span></div><Spinner label="Opening Qian" /><p>Opening your private ledger…</p></div>;
   if (status === "error") return <div className="app-state error-state"><div className="brand-mark large"><span>Q</span></div><h1>Qian couldn’t open</h1><p>{fatalError}</p><Button onClick={() => window.location.reload()}>Try again</Button></div>;
@@ -183,22 +184,22 @@ export default function App() {
           <button className={view.name === "expenses" ? "active" : ""} onClick={() => setView({ name: "expenses" })}><ShoppingBag size={19} /><span>Expenses</span></button>
           <button className={view.name === "transactions" ? "active" : ""} onClick={() => setView({ name: "transactions" })}><List size={19} /><span>Transactions</span></button>
           <button className={view.name === "tng" ? "active" : ""} onClick={() => setView({ name: "tng" })}><CreditCard size={19} /><span>TNG Card</span></button>
-          <button className={view.name === "backup" ? "active" : ""} onClick={() => setView({ name: "backup" })}><ArchiveRestore size={19} /><span>Backup</span></button>
+          <button className={view.name === "backup" ? "active" : ""} onClick={() => setView({ name: "backup" })}><Settings2 size={19} /><span>Settings</span></button>
         </nav>
         <div className="sidebar-bottom"><div className="private-note"><span className="status-dot" /><div><strong>Local only</strong><span>Stored on this laptop</span></div></div><Button className="add-transaction" onClick={() => openAddTransaction()} disabled={!snapshot.accounts.length}><Plus size={18} /><span>Add transaction</span></Button></div>
       </aside>
       <main className="main-content">
         <header className="mobile-header"><div className="brand"><div className="brand-mark"><span>Q</span></div><strong>Qian</strong></div><Button size="sm" onClick={() => openAddTransaction()} disabled={!snapshot.accounts.length}><Plus size={16} /> Add</Button></header>
         {view.name === "dashboard" && <DashboardView snapshot={snapshot} month={month} onMonthChange={setMonth} onNavigateAccounts={(filter) => setView({ name: "accounts", filter })} onNavigateTransactions={(kind, selectedMonth) => setView({ name: kind === "income" ? "income" : "expenses", month: selectedMonth })} onNavigateAllTransactions={() => setView({ name: "transactions" })} onOpenAccount={(id) => setView({ name: "account", id })} onEditTransaction={setSelectedTransaction} onAddAccount={() => openAccountDialog("liquid")} onAddTransaction={() => openAddTransaction()} onCreateCategory={createCategory} onRenameCategory={renameCategory} onArchiveCategory={archiveCategory} onDeleteCategory={removeCategory} />}
-        {view.name === "accounts" && <AccountsView snapshot={snapshot} filter={view.filter} onFilter={(filter) => setView({ name: "accounts", filter })} onOpenAccount={(id) => setView({ name: "account", id })} onOpenTngCard={(cardId) => { setSelectedTngCardId(cardId); setView({ name: "tng" }); }} onEditAccount={(account) => setAccountDialog({ open: true, account, defaultType: account.type })} onAddAccount={(type) => openAccountDialog(type || "liquid")} />}
+        {view.name === "accounts" && <AccountsView snapshot={snapshot} filter={view.filter} onFilter={(filter) => setView({ name: "accounts", filter })} onOpenAccount={(id) => setView({ name: "account", id })} onOpenTngCard={(cardId) => { setSelectedTngCardId(cardId); setView({ name: "tng" }); }} onEditAccount={(account) => setAccountDialog({ open: true, account, defaultType: account.type })} onAddAccount={(type) => openAccountDialog(type || "liquid")} onArchiveCurrency={archiveCurrency} onDeleteCurrency={deleteCurrency} />}
         {view.name === "account" && detailAccount && <AccountDetailView snapshot={snapshot} account={detailAccount} onBack={() => setView({ name: "accounts" })} onEdit={() => setAccountDialog({ open: true, account: detailAccount, defaultType: detailAccount.type })} onUpdateValue={() => setValuationAccount(detailAccount)} onAddTransaction={() => openAddTransaction(detailAccount.id)} onEditTransaction={setSelectedTransaction} onDeleteValuation={setValuationToDelete} />}
         {(view.name === "income" || view.name === "expenses" || view.name === "transactions") && <TransactionsView snapshot={snapshot} mode={view.name === "income" ? "income" : view.name === "expenses" ? "expense" : "all"} initialMonth={view.month} onOpenTransaction={setSelectedTransaction} onAddTransaction={() => openAddTransaction(undefined, view.name === "income" ? "income" : view.name === "expenses" ? "expense" : undefined)} />}
         {view.name === "tng" && <TngCardView snapshot={snapshot} selectedCardId={selectedTngCardId} onSelectCard={setSelectedTngCardId} month={month} onMonthChange={setMonth} onSetup={() => setTngSetupOpen(true)} onUpdateBalance={() => setTngCheckpoint({ open: true, checkpoint: null })} onReload={() => { const card = snapshot.tngCards.find((item) => item.id === selectedTngCardId) || snapshot.tngCards[0]; const accountId = card?.accountId; setTransactionDialog({ open: true, transaction: null, destinationId: accountId, kind: "transfer", fixedKind: "transfer", fixedDestinationId: accountId, mode: "standard", tngTiming: true }); }} onAddExpense={() => { const card = snapshot.tngCards.find((item) => item.id === selectedTngCardId) || snapshot.tngCards[0]; const accountId = card?.accountId; setTransactionDialog({ open: true, transaction: null, accountId, kind: "expense", fixedKind: "expense", fixedAccountId: accountId, mode: "standard", tngTiming: true }); }} onEditTransaction={editTransaction} onOpenTransaction={setSelectedTransaction} onEditCheckpoint={(checkpoint) => { setSelectedTngCardId(checkpoint.cardId); setTngCheckpoint({ open: true, checkpoint }); }} onDeleteCheckpoint={setCheckpointToDelete} />}
-        {view.name === "backup" && <BackupView snapshot={snapshot} pendingBackup={pendingBackup} onExport={exportBackup} onChooseRestore={chooseRestore} onConfirmRestore={restoreBackup} onCancelRestore={() => setPendingBackup(null)} currency={snapshot.settings.currency} onCurrency={updateCurrency} onChangePassword={() => setChangePasswordOpen(true)} />}
+        {view.name === "backup" && <BackupView snapshot={snapshot} pendingBackup={pendingBackup} onExport={exportBackup} onChooseRestore={chooseRestore} onConfirmRestore={restoreBackup} onCancelRestore={() => setPendingBackup(null)} onChangePassword={() => setChangePasswordOpen(true)} />}
       </main>
 
       <nav className="mobile-nav" aria-label="Mobile navigation"><button className={view.name === "dashboard" ? "active" : ""} onClick={() => setView({ name: "dashboard" })}><LayoutDashboard size={19} /><span>Overview</span></button><button className={view.name === "accounts" || view.name === "account" ? "active" : ""} onClick={() => setView({ name: "accounts" })}><WalletCards size={19} /><span>Accounts</span></button><button className={["income", "expenses", "transactions"].includes(view.name) ? "active" : ""} onClick={() => setView({ name: "transactions" })}><List size={19} /><span>Transactions</span></button><button className={view.name === "tng" ? "active" : ""} onClick={() => setView({ name: "tng" })}><CreditCard size={19} /><span>TNG</span></button><button className={view.name === "backup" ? "active" : ""} onClick={() => setView({ name: "backup" })}><Settings2 size={19} /><span>Settings</span></button></nav>
-      <AccountDialog open={accountDialog.open} onOpenChange={(open) => setAccountDialog((value) => ({ ...value, open }))} currency={snapshot.settings.currency} account={accountDialog.account} defaultType={accountDialog.defaultType} tngManaged={!!accountDialog.account && snapshot.tngCards.some((card) => card.accountId === accountDialog.account?.id)} onSubmit={saveAccount} />
+      <AccountDialog open={accountDialog.open} onOpenChange={(open) => setAccountDialog((value) => ({ ...value, open }))} currencies={snapshot.currencies} account={accountDialog.account} defaultType={accountDialog.defaultType} currencyLocked={!!accountDialog.account && (accountDialog.account.openingBalance !== 0 || snapshot.transactions.some((item) => item.accountId === accountDialog.account?.id || item.destinationAccountId === accountDialog.account?.id))} tngManaged={!!accountDialog.account && snapshot.tngCards.some((card) => card.accountId === accountDialog.account?.id)} onSubmit={saveAccount} onCreateCurrency={createCurrency} />
       <TransactionDialog open={transactionDialog.open} onOpenChange={(open) => setTransactionDialog((value) => ({ ...value, open }))} snapshot={snapshot} transaction={transactionDialog.transaction} initialKind={transactionDialog.kind} initialAccountId={transactionDialog.accountId} initialDestinationId={transactionDialog.destinationId} fixedKind={transactionDialog.fixedKind} fixedAccountId={transactionDialog.fixedAccountId} fixedDestinationId={transactionDialog.fixedDestinationId} mode={transactionDialog.mode} tngTiming={transactionDialog.tngTiming} onSubmit={saveTransaction} onDelete={transactionDialog.transaction ? deleteTransaction : undefined} onCreateCategory={createCategory} />
       <ValuationDialog open={!!valuationAccount} onOpenChange={(open) => !open && setValuationAccount(null)} account={valuationAccount} currency={snapshot.settings.currency} onSubmit={saveValuation} />
       <TngSetupDialog open={tngSetupOpen} onOpenChange={setTngSetupOpen} snapshot={snapshot} onSubmit={configureTng} />

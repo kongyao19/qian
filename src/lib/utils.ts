@@ -49,6 +49,10 @@ export function formatMoney(minor: number, currency: string): string {
   }).format(minor / 100);
 }
 
+export function formatNativeMoney(minor: number, currency: string): string {
+  return `${currency} ${(minor / 100).toFixed(2)}`;
+}
+
 export function formatDate(iso: string): string {
   return new Intl.DateTimeFormat(undefined, {
     day: "numeric",

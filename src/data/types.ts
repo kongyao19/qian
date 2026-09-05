@@ -4,6 +4,16 @@ export const TRANSACTION_KINDS = ["expense", "income", "transfer"] as const;
 export type TransactionKind = (typeof TRANSACTION_KINDS)[number];
 export type CategoryKind = "expense" | "income";
 export const ACCOUNT_COLORS = ["#166534", "#0f766e", "#1d4ed8", "#5b21b6", "#9d174d", "#9a3412", "#374151"] as const;
+export const REPORTING_CURRENCY = "MYR";
+
+export interface CurrencyDefinition {
+  code: string;
+  name: string;
+  symbol: string | null;
+  builtIn: boolean;
+  archived: boolean;
+  createdAt: string;
+}
 
 export const DEFAULT_EXPENSE_CATEGORIES = [
   "Breakfast",
@@ -22,6 +32,9 @@ export interface Account {
   type: AccountType;
   openingBalance: number;
   color: string;
+  currencyCode: string;
+  currentRate: number | null;
+  rateUpdatedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -38,6 +51,10 @@ export interface FinanceTransaction {
   id: string;
   kind: TransactionKind;
   amount: number;
+  rate: number | null;
+  myrAmount: number | null;
+  destinationAmount: number | null;
+  destinationMyrAmount: number | null;
   accountId: string;
   destinationAccountId: string | null;
   category: string | null;
@@ -57,6 +74,8 @@ export interface ExpenseCollection {
   transactionId: string;
   personName: string;
   amount: number;
+  receivedAmount: number | null;
+  receivedMyrAmount: number | null;
   collected: boolean;
   receivingAccountId: string | null;
   collectedDate: string | null;
@@ -64,7 +83,7 @@ export interface ExpenseCollection {
   updatedAt: string;
 }
 
-export type ExpenseCollectionInput = Pick<ExpenseCollection, "personName" | "amount" | "collected" | "receivingAccountId" | "collectedDate"> & { id?: string };
+export type ExpenseCollectionInput = Pick<ExpenseCollection, "personName" | "amount" | "collected" | "receivingAccountId" | "collectedDate"> & { id?: string; receivedAmount?: number | null };
 
 export interface Valuation {
   id: string;
@@ -97,6 +116,7 @@ export interface Settings {
 }
 
 export interface Snapshot {
+  currencies: CurrencyDefinition[];
   accounts: Account[];
   transactions: FinanceTransaction[];
   expenseCollections: ExpenseCollection[];
@@ -107,12 +127,12 @@ export interface Snapshot {
   settings: Settings;
 }
 
-export type AccountInput = Pick<Account, "name" | "type" | "openingBalance" | "color">;
+export type AccountInput = Pick<Account, "name" | "type" | "openingBalance" | "color"> & Partial<Pick<Account, "currencyCode" | "currentRate">>;
 export type CategoryInput = Pick<Category, "name" | "kind">;
 export type TransactionInput = Pick<
   FinanceTransaction,
   "kind" | "amount" | "accountId" | "destinationAccountId" | "category" | "date" | "effectiveAt" | "description"
-> & { collections?: ExpenseCollectionInput[] };
+> & { rate?: number | null; destinationAmount?: number | null; collections?: ExpenseCollectionInput[] };
 export type ValuationInput = Pick<Valuation, "accountId" | "value" | "date" | "note">;
 export type TngCheckpointInput = Pick<TngCheckpoint, "reportedBalance" | "effectiveAt">;
 export type TngSetupInput = {
@@ -122,7 +142,7 @@ export type TngSetupInput = {
 
 export interface QianBackup {
   format: "qian-backup";
-  version: 6;
+  version: 7;
   exportedAt: string;
   data: Snapshot;
 }
@@ -132,6 +152,10 @@ export interface DataStore {
   getSnapshot(): Promise<Snapshot>;
   createAccount(input: AccountInput): Promise<Account>;
   updateAccount(id: string, input: AccountInput): Promise<Account>;
+  updateAccountRate(id: string, rate: number): Promise<Account>;
+  createCurrency(input: Pick<CurrencyDefinition, "code" | "name" | "symbol">): Promise<CurrencyDefinition>;
+  setCurrencyArchived(code: string, archived: boolean): Promise<CurrencyDefinition>;
+  deleteCurrency(code: string): Promise<void>;
   createCategory(input: CategoryInput): Promise<Category>;
   updateCategory(id: string, input: CategoryInput): Promise<Category>;
   setCategoryArchived(id: string, archived: boolean): Promise<Category>;

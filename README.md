@@ -14,7 +14,8 @@ Qian is a private, offline personal-finance desktop app for Windows. It tracks l
 - Searchable expense and income categories with inline creation plus dashboard-based rename, archive, restore, and removal
 - Accessible account color presets used on account cards and account indicators
 - Absolute valuation updates for investments, kept out of income and expenses
-- One configurable display currency; every amount is stored as integer minor units
+- Fixed MYR reporting with native-currency accounts, manually entered rates, and integer-sen historical conversion snapshots
+- Built-in MYR, SGD, USD, CNY, EUR, and GBP definitions plus archivable custom currencies
 - Complete, versioned JSON backup export and validated, transactional restore, including expense collections
 - Locally bundled Manrope font, Lucide icons, and application icons
 
@@ -61,7 +62,7 @@ For source-only development verification, run `npm test`, `npm run build`, and `
 
 Open **Backup** in the sidebar.
 
-- **Export complete backup** saves a readable `.json` file containing every account, transaction, valuation, category, TNG card, balance checkpoint, and setting.
+- **Export complete backup** saves a readable `.json` file containing every currency, account rate, transaction conversion snapshot, valuation, category, TNG card, balance checkpoint, and setting.
 - **Choose backup file** validates its format, IDs, references, amount rules, account rules, and currency before showing a replacement confirmation.
 - Restore replaces the database in one transaction. If validation or saving fails, existing data remains intact.
 - Backups contain financial data but do not contain, replace, or remove the current app password.

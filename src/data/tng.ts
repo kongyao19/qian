@@ -24,7 +24,7 @@ function movement(transaction: FinanceTransaction, accountId: string): number {
   if (transaction.kind === "income" && transaction.accountId === accountId) return transaction.amount;
   if (transaction.kind === "expense" && transaction.accountId === accountId) return -transaction.amount;
   if (transaction.kind === "transfer") {
-    if (transaction.destinationAccountId === accountId) return transaction.amount;
+    if (transaction.destinationAccountId === accountId) return transaction.destinationAmount ?? transaction.amount;
     if (transaction.accountId === accountId) return -transaction.amount;
   }
   return 0;
@@ -68,7 +68,7 @@ export function analyzeTngCard(snapshot: Snapshot, cardId: string): TngInterval[
     }
     for (const collection of reimbursements) {
       const at = `${collection.collectedDate}T12:00:00`;
-      if (at > previous.effectiveAt && at <= checkpoint.effectiveAt) inflows += collection.amount;
+      if (at > previous.effectiveAt && at <= checkpoint.effectiveAt) inflows += collection.receivedAmount ?? collection.amount;
     }
     const familySpending = previous.reportedBalance + inflows - outflows - checkpoint.reportedBalance;
     const status: TngIntervalStatus = ambiguousTransactionIds.length
@@ -110,6 +110,10 @@ export function reconcileTng(snapshot: Snapshot): Snapshot {
         id: existing?.id || newId("txn"),
         kind: "expense",
         amount: interval.familySpending,
+        rate: 100,
+        myrAmount: interval.familySpending,
+        destinationAmount: null,
+        destinationMyrAmount: null,
         accountId,
         destinationAccountId: null,
         category: FAMILY_USAGE_CATEGORY,
