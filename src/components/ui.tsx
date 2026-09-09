@@ -1,5 +1,5 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { X } from "lucide-react";
+import { AlertCircle, X } from "lucide-react";
 import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { cn } from "../lib/utils";
 
@@ -22,7 +22,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
   { className, ...props },
   ref,
 ) {
-  return <input ref={ref} className={cn("field", className)} {...props} />;
+  return <input ref={ref} className={cn("field", className)} {...props} autoComplete="off" />;
 });
 
 type MoneyInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "type"> & {
@@ -100,7 +100,7 @@ export const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function
     if (event.key === "." || event.key === "," || event.key === "+") event.preventDefault();
   }
 
-  return <input {...props} ref={ref} className={cn("field money", className)} value={value} inputMode="decimal"
+  return <input {...props} ref={ref} className={cn("field money", className)} value={value} inputMode="decimal" autoComplete="off"
     onFocus={(event) => { onFocus?.(event); if (!event.defaultPrevented && value) event.currentTarget.select(); }}
     onKeyDown={keyDown}
     onChange={(event) => {
@@ -126,7 +126,7 @@ export function Select({ className, children, ...props }: SelectHTMLAttributes<H
 }
 
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea className={cn("field min-h-20 resize-none", className)} {...props} />;
+  return <textarea className={cn("field min-h-20 resize-none", className)} {...props} autoComplete="off" />;
 }
 
 export function Field({ label, htmlFor, error, hint, children }: {
@@ -141,13 +141,14 @@ export function Field({ label, htmlFor, error, hint, children }: {
   );
 }
 
-export function Dialog({ open, onOpenChange, title, description, children, footer, width = "md" }: {
+export function Dialog({ open, onOpenChange, title, description, children, footer, error, width = "md" }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
   description?: string;
   children: ReactNode;
   footer?: ReactNode;
+  error?: ReactNode;
   width?: "sm" | "md" | "lg";
 }) {
   return (
@@ -165,6 +166,7 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
             </DialogPrimitive.Close>
           </div>
           <div className="dialog-body">{children}</div>
+          {error && <div className="dialog-alert" role="alert" aria-live="assertive"><AlertCircle size={17} /><span>{error}</span></div>}
           {footer && <div className="dialog-footer">{footer}</div>}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

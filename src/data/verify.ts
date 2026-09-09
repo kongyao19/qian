@@ -1,5 +1,6 @@
 import { accountDialogType, defaultCashAccountId, selectableCategories, standardTransactionAccounts, transactionCategoryOnOpen } from "../components/forms";
 import { expenseCollectionSummary, filterTransactions, transactionTotals } from "../components/views";
+import { categoryPercentage, stableCategoryColor } from "../components/spending-donut";
 import { applyMoneyKey, parseMoneyPaste } from "../components/ui";
 import { parseMoney } from "../lib/utils";
 import { createBackup, parseBackup } from "./backup";
@@ -29,6 +30,9 @@ async function rejects(work: () => Promise<unknown>, phrase: string, label: stri
 }
 
 equal(parseMoney("12.34"), 1234, "money uses minor units");
+equal(categoryPercentage(25, 100), 25, "category percentage uses total net spending");
+equal(categoryPercentage(25, 0), 0, "category percentage is safe for a zero total");
+equal(stableCategoryColor("category-food"), stableCategoryColor("category-food"), "category colors remain stable");
 equal(parseMoney("1.234"), null, "money rejects excess precision");
 let typed = "";
 typed = applyMoneyKey(typed, "1"); equal(typed, "0.01", "first digit enters cents");
@@ -66,6 +70,7 @@ equal(balancesByAccount(snapshot), { a: 112_66, b: 45_00 }, "transfer affects bo
 equal(monthTotals(snapshot, "2026-01").expenses, 12_34, "transfers stay out of spending");
 const filteredLedger = filterTransactions(ledger.map((item, index) => ({ ...item, description: ["Payday", "Lunch cafe", "Move savings"][index] })), { mode: "all", from: "2026-01-01", to: "2026-01-31", accountId: "a", category: "Food", query: "lunch", kind: "expense" });
 equal(filteredLedger.map((item) => item.id), ["expense"], "combined transaction filters narrow date, account, category, type and description");
+equal(filterTransactions([{ ...ledger[1], category: null }], { mode: "expense", from: "", to: "", accountId: "", category: "Uncategorised", query: "", kind: "all" }).map((item) => item.id), ["expense"], "uncategorised dashboard links apply the matching expense filter");
 equal(transactionTotals(ledger), { income: 50_00, expense: 12_34, transfer: 25_00 }, "transaction totals keep income, expenses and transfers separate");
 equal(accountBalance(a, [{ ...ledger[1], amount: 4_00 }], []), 96_00, "editing replaces the prior effect");
 const investment: Account = { ...liquid("fund", 100_00), type: "investment" };
@@ -79,6 +84,8 @@ const investmentSnapshot: Snapshot = { ...snapshot, accounts: [a, investment], t
 equal(investmentMoneyIn(investmentSnapshot, "fund"), 120_00, "investment money invested tracks opening capital plus net cash transfers");
 equal(monthTotals(investmentSnapshot, "2026-03").expenses, 0, "investment movements do not count as spending");
 equal(standardTransactionAccounts(investmentSnapshot).map((item) => item.id), ["a"], "cash transaction choices exclude investments");
+equal(standardTransactionAccounts({ ...investmentSnapshot, tngCards: [{ id: "tng", accountId: "a", createdAt, updatedAt: createdAt }] }).map((item) => item.id), ["a"], "TNG accounts remain available in normal transaction choices");
+equal(standardTransactionAccounts({ ...snapshot, accounts: [{ ...a, deletedAt: "2026-01-05T00:00:00.000Z" }, b] }, ledger[0]).map((item) => item.id), ["b"], "deleted accounts stay out of edit-transaction choices");
 equal(defaultCashAccountId([{ ...a, name: "TNG eWallet" }, b], "expense"), "a", "cash transactions default to TNG eWallet");
 equal(defaultCashAccountId([a, b], "expense"), "", "cash transactions stay empty when TNG eWallet is absent");
 equal(defaultCashAccountId([{ ...a, name: "TNG eWallet" }, b], "transfer"), "", "transfers do not default the source account");
@@ -266,9 +273,7 @@ await currencyStore.updateAccountRate(usd.id, 500);
 currencyState = await currencyStore.getSnapshot();
 equal(monthTotals(currencyState, "2026-01").income, historicalBeforeRateChange, "current rate changes do not rewrite historical reports");
 equal(toMyr(balancesByAccount(currencyState)[usd.id], currencyState.accounts.find((item) => item.id === usd.id)!.currentRate), 550_00, "current MYR balance uses the latest account rate");
-const crossTransfer = await currencyStore.createTransaction({ kind: "transfer", amount: 10_00, rate: 500, destinationAmount: 48_00, accountId: usd.id, destinationAccountId: "a", category: null, date: "2026-01-21", effectiveAt: null, description: "Exchange" });
-equal([crossTransfer.amount, crossTransfer.destinationAmount], [10_00, 48_00], "cross-currency transfer preserves sent and received amounts");
-equal(balancesByAccount(await currencyStore.getSnapshot())["a"], 160_66, "cross-currency transfer credits the destination native amount");
+await rejects(() => currencyStore.createTransaction({ kind: "transfer", amount: 10_00, rate: 500, destinationAmount: 48_00, accountId: usd.id, destinationAccountId: "a", category: null, date: "2026-01-21", effectiveAt: null, description: "Exchange" }), "same currency", "cross-currency transfers are rejected");
 const custom = await currencyStore.createCurrency({ code: "nzd", name: " New Zealand Dollar ", symbol: " NZ$ " });
 equal([custom.code, custom.name, custom.symbol], ["NZD", "New Zealand Dollar", "NZ$"], "custom currency values are normalized");
 await currencyStore.setCurrencyArchived("NZD", true);
@@ -282,5 +287,15 @@ const currencyRestart = new BrowserStore(); await currencyRestart.initialize();
 equal((await currencyRestart.getSnapshot()).accounts.find((item) => item.id === usd.id)?.currentRate, 500, "currency rates persist across restart");
 const currencyRestore = new BrowserStore(); await currencyRestore.initialize(); await currencyRestore.restore(createBackup(await currencyStore.getSnapshot()));
 equal((await currencyRestore.getSnapshot()).transactions.find((item) => item.id === foreignIncome.id)?.rate, 430, "backup restore preserves transaction rate snapshots");
+await currencyStore.deleteAccount(usd.id);
+currencyState = await currencyStore.getSnapshot();
+ok(!!currencyState.accounts.find((item) => item.id === usd.id)?.deletedAt, "deleting an account removes it from active use");
+ok(!currencyState.transactions.some((item) => item.id === foreignIncome.id), "deleting an account removes its income and expense history");
+const deletionStore = new BrowserStore(); await deletionStore.initialize(); await deletionStore.restore(createBackup(snapshot));
+const sourceBalanceBeforeDeletion = balancesByAccount(await deletionStore.getSnapshot())[a.id];
+await deletionStore.deleteAccount(b.id);
+const deletionState = await deletionStore.getSnapshot();
+equal(balancesByAccount(deletionState)[a.id], sourceBalanceBeforeDeletion, "deleting a transfer destination does not refund the source account");
+ok(deletionState.transactions.some((item) => item.id === "transfer"), "account deletion preserves linked transfers");
 
 console.log(`Qian verification passed: ${checks} focused checks.`);

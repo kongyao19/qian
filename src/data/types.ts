@@ -3,7 +3,7 @@ export type AccountType = (typeof ACCOUNT_TYPES)[number];
 export const TRANSACTION_KINDS = ["expense", "income", "transfer"] as const;
 export type TransactionKind = (typeof TRANSACTION_KINDS)[number];
 export type CategoryKind = "expense" | "income";
-export const ACCOUNT_COLORS = ["#166534", "#0f766e", "#1d4ed8", "#5b21b6", "#9d174d", "#9a3412", "#374151"] as const;
+export const ACCOUNT_COLORS = ["#166534", "#0f766e", "#1d4ed8", "#5b21b6", "#9d174d", "#9a3412", "#374151", "#F2C94C", "#D4AF37", "#F3E5AB", "#E5A34D", "#D5775F", "#9B111E", "#A4B6A0", "#86A8B8", "#B6A0C5"] as const;
 export const REPORTING_CURRENCY = "MYR";
 
 export interface CurrencyDefinition {
@@ -35,6 +35,7 @@ export interface Account {
   currencyCode: string;
   currentRate: number | null;
   rateUpdatedAt: string | null;
+  deletedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -152,6 +153,7 @@ export interface DataStore {
   getSnapshot(): Promise<Snapshot>;
   createAccount(input: AccountInput): Promise<Account>;
   updateAccount(id: string, input: AccountInput): Promise<Account>;
+  deleteAccount(id: string): Promise<void>;
   updateAccountRate(id: string, rate: number): Promise<Account>;
   createCurrency(input: Pick<CurrencyDefinition, "code" | "name" | "symbol">): Promise<CurrencyDefinition>;
   setCurrencyArchived(code: string, archived: boolean): Promise<CurrencyDefinition>;

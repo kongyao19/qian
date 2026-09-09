@@ -193,6 +193,7 @@ export function validateBackup(value: unknown): QianBackup {
   for (const account of data.accounts) {
     if (!account.id || accountIds.has(account.id)) throw new Error("The backup contains duplicate account IDs.");
     if (typeof account.createdAt !== "string" || typeof account.updatedAt !== "string") throw new Error("The backup has invalid account timestamps.");
+    if (account.deletedAt !== undefined && account.deletedAt !== null && typeof account.deletedAt !== "string") throw new Error("The backup has an invalid account deletion timestamp.");
     validateAccount(account);
     if (!currencyCodes.has(account.currencyCode.toLocaleLowerCase())) throw new Error("The backup account refers to a missing currency.");
     accountIds.add(account.id);

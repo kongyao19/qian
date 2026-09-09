@@ -63,12 +63,12 @@ export function balancesByAccount(snapshot: Snapshot): Record<string, number> {
 
 export function totalForType(snapshot: Snapshot, type: AccountType): number {
   const balances = balancesByAccount(snapshot);
-  return snapshot.accounts.filter((a) => a.type === type).reduce((sum, a) => sum + (accountToMyr(a, balances[a.id]) ?? 0), 0);
+  return snapshot.accounts.filter((a) => a.type === type && !a.deletedAt).reduce((sum, a) => sum + (accountToMyr(a, balances[a.id]) ?? 0), 0);
 }
 
 export function totalForTypeResult(snapshot: Snapshot, type: AccountType): { amount: number; complete: boolean } {
   const balances = balancesByAccount(snapshot); let complete = true;
-  const amount = snapshot.accounts.filter((a) => a.type === type).reduce((sum, account) => {
+  const amount = snapshot.accounts.filter((a) => a.type === type && !a.deletedAt).reduce((sum, account) => {
     const converted = accountToMyr(account, balances[account.id]);
     if (converted === null) { complete = false; return sum; }
     return sum + converted;
@@ -77,7 +77,7 @@ export function totalForTypeResult(snapshot: Snapshot, type: AccountType): { amo
 }
 
 export function investmentMoneyIn(snapshot: Snapshot, accountId?: string): number {
-  const investmentIds = new Set(snapshot.accounts.filter((account) => account.type === "investment" && (!accountId || account.id === accountId)).map((account) => account.id));
+  const investmentIds = new Set(snapshot.accounts.filter((account) => account.type === "investment" && !account.deletedAt && (!accountId || account.id === accountId)).map((account) => account.id));
   const opening = snapshot.accounts.filter((account) => investmentIds.has(account.id)).reduce((sum, account) => sum + (accountToMyr(account, account.openingBalance) ?? 0), 0);
   return snapshot.transactions.reduce((total, transaction) => {
     if (transaction.kind !== "transfer") return total;
