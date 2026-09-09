@@ -1,13 +1,17 @@
 import type { Account, AccountType, ExpenseCollection, FinanceTransaction, Snapshot, Valuation } from "./types";
 import { transactionEffectiveAt } from "./tng";
-import { accountToMyr } from "./currency";
+import { accountCurrencies, toMyr } from "./currency";
 
 type BalanceEvent =
   | { kind: "transaction"; date: string; createdAt: string; transaction: FinanceTransaction }
   | { kind: "collection"; date: string; createdAt: string; collection: ExpenseCollection }
   | { kind: "valuation"; date: string; createdAt: string; valuation: Valuation };
 
-function transactionDelta(transaction: FinanceTransaction, accountId: string): number {
+function transactionDelta(transaction: FinanceTransaction, accountId: string, currencyCode: string): number {
+  const sourceCode = transaction.currencyCode;
+  const destinationCode = transaction.destinationCurrencyCode || sourceCode;
+  if (transaction.accountId === accountId && sourceCode !== currencyCode) return 0;
+  if (transaction.destinationAccountId === accountId && destinationCode !== currencyCode) return 0;
   if (transaction.kind === "income" && transaction.accountId === accountId) return transaction.amount;
   if (transaction.kind === "expense" && transaction.accountId === accountId) return -transaction.amount;
   if (transaction.kind === "transfer") {
@@ -22,10 +26,11 @@ export function accountBalance(
   transactions: FinanceTransaction[],
   valuations: Valuation[],
   collections: ExpenseCollection[] = [],
+  currencyCode = account.currencyCode,
 ): number {
   const events: BalanceEvent[] = [
     ...transactions
-      .filter((item) => item.accountId === account.id || item.destinationAccountId === account.id)
+      .filter((item) => (item.accountId === account.id && item.currencyCode === currencyCode) || (item.destinationAccountId === account.id && (item.destinationCurrencyCode || item.currencyCode) === currencyCode))
       .map((transaction) => ({
         kind: "transaction" as const,
         date: transactionEffectiveAt(transaction),
@@ -33,7 +38,7 @@ export function accountBalance(
         transaction,
       })),
     ...valuations
-      .filter((item) => item.accountId === account.id)
+      .filter((item) => item.accountId === account.id && currencyCode === account.currencyCode)
       .map((valuation) => ({
         kind: "valuation" as const,
         date: `${valuation.date}T12:00:00`,
@@ -41,35 +46,50 @@ export function accountBalance(
         valuation,
       })),
     ...collections
-      .filter((item) => item.collected && item.receivingAccountId === account.id && item.collectedDate)
+      .filter((item) => item.collected && item.receivingAccountId === account.id && item.receivedCurrencyCode === currencyCode && item.collectedDate)
       .map((collection) => ({ kind: "collection" as const, date: `${collection.collectedDate}T12:00:00`, createdAt: collection.updatedAt, collection })),
   ].sort((a, b) => `${a.date}|${a.createdAt}|${a.kind}`.localeCompare(`${b.date}|${b.createdAt}|${b.kind}`));
 
   return events.reduce((balance, event) => {
     if (event.kind === "valuation") return event.valuation.value;
     if (event.kind === "collection") return balance + (event.collection.receivedAmount ?? event.collection.amount);
-    return balance + transactionDelta(event.transaction, account.id);
-  }, account.openingBalance);
+    return balance + transactionDelta(event.transaction, account.id, currencyCode);
+  }, accountCurrencies(account).find((item) => item.currencyCode === currencyCode)?.openingBalance ?? 0);
+}
+
+export function currencyBalancesByAccount(snapshot: Snapshot): Record<string, Record<string, number>> {
+  return Object.fromEntries(snapshot.accounts.map((account) => [account.id, Object.fromEntries(
+    accountCurrencies(account).map((item) => [item.currencyCode, accountBalance(account, snapshot.transactions, snapshot.valuations, snapshot.expenseCollections, item.currencyCode)]),
+  )]));
+}
+
+export function accountTotalMyr(snapshot: Snapshot, account: Account): number | null {
+  const balances = currencyBalancesByAccount(snapshot)[account.id]; let total = 0;
+  for (const item of accountCurrencies(account)) {
+    const converted = toMyr(balances[item.currencyCode] || 0, item.currentRate);
+    if (converted === null) return null;
+    total += converted;
+  }
+  return total;
 }
 
 export function balancesByAccount(snapshot: Snapshot): Record<string, number> {
   return Object.fromEntries(
     snapshot.accounts.map((account) => [
       account.id,
-      accountBalance(account, snapshot.transactions, snapshot.valuations, snapshot.expenseCollections),
+      accountBalance(account, snapshot.transactions, snapshot.valuations, snapshot.expenseCollections, account.currencyCode),
     ]),
   );
 }
 
 export function totalForType(snapshot: Snapshot, type: AccountType): number {
-  const balances = balancesByAccount(snapshot);
-  return snapshot.accounts.filter((a) => a.type === type && !a.deletedAt).reduce((sum, a) => sum + (accountToMyr(a, balances[a.id]) ?? 0), 0);
+  return snapshot.accounts.filter((a) => a.type === type && !a.deletedAt).reduce((sum, a) => sum + (accountTotalMyr(snapshot, a) ?? 0), 0);
 }
 
 export function totalForTypeResult(snapshot: Snapshot, type: AccountType): { amount: number; complete: boolean } {
-  const balances = balancesByAccount(snapshot); let complete = true;
+  let complete = true;
   const amount = snapshot.accounts.filter((a) => a.type === type && !a.deletedAt).reduce((sum, account) => {
-    const converted = accountToMyr(account, balances[account.id]);
+    const converted = accountTotalMyr(snapshot, account);
     if (converted === null) { complete = false; return sum; }
     return sum + converted;
   }, 0);
@@ -78,7 +98,7 @@ export function totalForTypeResult(snapshot: Snapshot, type: AccountType): { amo
 
 export function investmentMoneyIn(snapshot: Snapshot, accountId?: string): number {
   const investmentIds = new Set(snapshot.accounts.filter((account) => account.type === "investment" && !account.deletedAt && (!accountId || account.id === accountId)).map((account) => account.id));
-  const opening = snapshot.accounts.filter((account) => investmentIds.has(account.id)).reduce((sum, account) => sum + (accountToMyr(account, account.openingBalance) ?? 0), 0);
+  const opening = snapshot.accounts.filter((account) => investmentIds.has(account.id)).reduce((sum, account) => sum + accountCurrencies(account).reduce((subtotal, item) => subtotal + (toMyr(item.openingBalance, item.currentRate) ?? 0), 0), 0);
   return snapshot.transactions.reduce((total, transaction) => {
     if (transaction.kind !== "transfer") return total;
     if (transaction.destinationAccountId && investmentIds.has(transaction.destinationAccountId) && !investmentIds.has(transaction.accountId)) return total + (transaction.destinationMyrAmount ?? transaction.myrAmount ?? 0);

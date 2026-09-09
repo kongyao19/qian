@@ -34,6 +34,13 @@ export function validateAccount(input: AccountInput): void {
   if (!/^[A-Z]{3}$/.test(currencyCode)) throw new Error("Choose a valid account currency.");
   if (currencyCode === "MYR" && currentRate !== 100) throw new Error("MYR accounts must use a 1.00 rate.");
   if (currencyCode !== "MYR" && (!Number.isSafeInteger(currentRate) || currentRate <= 0)) throw new Error("Enter a positive conversion rate.");
+  const balances = input.currencyBalances || [{ currencyCode, openingBalance: input.openingBalance, currentRate, rateUpdatedAt: "" }];
+  if (!balances.length || new Set(balances.map((item) => item.currencyCode)).size !== balances.length) throw new Error("Choose at least one unique account currency.");
+  for (const item of balances) {
+    if (!/^[A-Z]{3}$/.test(item.currencyCode)) throw new Error("Choose a valid account currency.");
+    if (!Number.isSafeInteger(item.openingBalance) || item.openingBalance < 0) throw new Error("Opening balances must be zero or more.");
+    if (!Number.isSafeInteger(item.currentRate) || item.currentRate <= 0 || (item.currencyCode === "MYR" && item.currentRate !== 100)) throw new Error("Enter a valid conversion rate for every currency.");
+  }
 }
 
 export function validateCurrency(input: Pick<CurrencyDefinition, "code" | "name" | "symbol">): void {
@@ -66,6 +73,8 @@ export function validateTransaction(input: TransactionInput, accountIds: Set<str
     throw new Error("Category is required.");
   }
   if (input.rate !== undefined && (!Number.isSafeInteger(input.rate) || (input.rate ?? 0) <= 0)) throw new Error("Enter a positive conversion rate.");
+  if (input.currencyCode !== undefined && !/^[A-Z]{3}$/.test(input.currencyCode)) throw new Error("Choose a valid transaction currency.");
+  if (input.destinationCurrencyCode !== undefined && input.destinationCurrencyCode !== null && !/^[A-Z]{3}$/.test(input.destinationCurrencyCode)) throw new Error("Choose a valid destination currency.");
 }
 
 export function validateExpenseCollections(input: TransactionInput, collections: ExpenseCollectionInput[], accountIds: Set<string>): void {
@@ -167,6 +176,21 @@ export function upgradeBackup(value: unknown): unknown {
     data.settings.currency = "MYR";
     candidate.version = 7;
   }
+  if (candidate.version === 7) {
+    data.accounts = (data.accounts || []).map((account: Record<string, any>) => ({
+      ...account, currencyBalances: [{ currencyCode: account.currencyCode, openingBalance: account.openingBalance,
+        currentRate: account.currencyCode === "MYR" ? 100 : account.currentRate, rateUpdatedAt: account.rateUpdatedAt || account.updatedAt || createdAt }],
+    }));
+    const accounts = new Map<string, Record<string, any>>((data.accounts || []).map((account: Record<string, any>) => [account.id, account]));
+    data.transactions = (data.transactions || []).map((transaction: Record<string, any>) => ({
+      ...transaction, currencyCode: accounts.get(transaction.accountId)?.currencyCode || "MYR",
+      destinationCurrencyCode: transaction.destinationAccountId ? accounts.get(transaction.destinationAccountId)?.currencyCode || "MYR" : null,
+    }));
+    data.expenseCollections = (data.expenseCollections || []).map((collection: Record<string, any>) => ({
+      ...collection, receivedCurrencyCode: collection.receivingAccountId ? accounts.get(collection.receivingAccountId)?.currencyCode || "MYR" : null,
+    }));
+    candidate.version = 8;
+  }
   return candidate;
 }
 
@@ -174,7 +198,7 @@ export function validateBackup(value: unknown): QianBackup {
   const upgraded = upgradeBackup(value);
   if (!upgraded || typeof upgraded !== "object") throw new Error("This file is not a Qian backup.");
   const backup = upgraded as QianBackup;
-  if (backup.format !== "qian-backup" || backup.version !== 7 || !backup.data) {
+  if (backup.format !== "qian-backup" || backup.version !== 8 || !backup.data) {
     throw new Error("This backup format is not supported.");
   }
   const data = backup.data as Snapshot;
@@ -195,7 +219,7 @@ export function validateBackup(value: unknown): QianBackup {
     if (typeof account.createdAt !== "string" || typeof account.updatedAt !== "string") throw new Error("The backup has invalid account timestamps.");
     if (account.deletedAt !== undefined && account.deletedAt !== null && typeof account.deletedAt !== "string") throw new Error("The backup has an invalid account deletion timestamp.");
     validateAccount(account);
-    if (!currencyCodes.has(account.currencyCode.toLocaleLowerCase())) throw new Error("The backup account refers to a missing currency.");
+    if (!account.currencyBalances.every((item) => currencyCodes.has(item.currencyCode.toLocaleLowerCase()))) throw new Error("The backup account refers to a missing currency.");
     accountIds.add(account.id);
   }
   const categoryIds = new Set<string>();
@@ -233,6 +257,10 @@ export function validateBackup(value: unknown): QianBackup {
   for (const transaction of data.transactions) {
     if (!transaction.id || transactionIds.has(transaction.id)) throw new Error("The backup contains duplicate transaction IDs.");
     validateTransaction(transaction, accountIds);
+    const source = data.accounts.find((item) => item.id === transaction.accountId);
+    const destination = data.accounts.find((item) => item.id === transaction.destinationAccountId);
+    if (!source?.currencyBalances.some((item) => item.currencyCode === transaction.currencyCode)
+        || (destination && !destination.currencyBalances.some((item) => item.currencyCode === transaction.destinationCurrencyCode))) throw new Error("The backup transaction uses a currency unavailable on its account.");
     if (transaction.myrAmount !== toMyr(transaction.amount, transaction.rate)) throw new Error("The backup has an invalid MYR transaction amount.");
     if (transaction.kind === "transfer" && (!Number.isSafeInteger(transaction.destinationMyrAmount) || (transaction.destinationMyrAmount ?? 0) <= 0)) throw new Error("The backup has an invalid destination amount.");
     if (typeof transaction.systemManaged !== "boolean" || typeof transaction.createdAt !== "string" || typeof transaction.updatedAt !== "string") {
@@ -264,7 +292,8 @@ export function validateBackup(value: unknown): QianBackup {
     if (collection.collected) {
       const receiving = data.accounts.find((item) => item.id === collection.receivingAccountId);
       if (!receiving || !Number.isSafeInteger(collection.receivedAmount) || (collection.receivedAmount ?? 0) <= 0
-          || collection.receivedMyrAmount !== toMyr(collection.receivedAmount!, receiving.currencyCode === "MYR" ? 100 : receiving.currentRate)) {
+          || !collection.receivedCurrencyCode || !receiving.currencyBalances.some((item) => item.currencyCode === collection.receivedCurrencyCode)
+          || collection.receivedMyrAmount !== toMyr(collection.receivedAmount!, receiving.currencyBalances.find((item) => item.currencyCode === collection.receivedCurrencyCode)?.currentRate ?? null)) {
         throw new Error("The backup has an invalid reimbursement conversion.");
       }
     }

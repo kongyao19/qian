@@ -114,6 +114,8 @@ export function reconcileTng(snapshot: Snapshot): Snapshot {
         myrAmount: interval.familySpending,
         destinationAmount: null,
         destinationMyrAmount: null,
+        currencyCode: "MYR",
+        destinationCurrencyCode: null,
         accountId,
         destinationAccountId: null,
         category: FAMILY_USAGE_CATEGORY,

@@ -22,6 +22,19 @@ export function accountToMyr(account: Account, minor: number): number | null {
   return toMyr(minor, account.currencyCode === "MYR" ? 100 : account.currentRate);
 }
 
+export function accountCurrencies(account: Account | null | undefined) {
+  if (!account) return [];
+  return account.currencyBalances?.length ? account.currencyBalances : [{
+    currencyCode: account.currencyCode, openingBalance: account.openingBalance,
+    currentRate: account.currencyCode === "MYR" ? 100 : account.currentRate ?? 0,
+    rateUpdatedAt: account.rateUpdatedAt || account.updatedAt,
+  }];
+}
+
+export function accountCurrency(account: Account | null | undefined, code: string) {
+  return accountCurrencies(account).find((item) => item.currencyCode === code);
+}
+
 export function transactionAmountForAccount(transaction: FinanceTransaction, accountId: string): number {
   return transaction.kind === "transfer" && transaction.destinationAccountId === accountId
     ? transaction.destinationAmount ?? transaction.amount

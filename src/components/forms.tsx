@@ -6,7 +6,7 @@ import type {
 } from "../data/types";
 import { DEFAULT_EXPENSE_CATEGORIES } from "../data/types";
 import { ACCOUNT_COLORS } from "../data/types";
-import { toMyr } from "../data/currency";
+import { accountCurrencies, accountCurrency, toMyr } from "../data/currency";
 import { accountTextColor, errorMessage, localDateTimeInput, moneyInput, normalizeLocalDateTime, parseMoney, todayIso } from "../lib/utils";
 import { Button, Dialog, Field, Input, MoneyInput, Segmented, Select, Textarea } from "./ui";
 
@@ -47,8 +47,8 @@ export function selectableCategories(categories: Category[], kind: CategoryKind,
   });
 }
 
-function CurrencyPicker({ currencies, value, disabled, currentCode, onChange, onAddCurrency }: {
-  currencies: CurrencyDefinition[]; value: string; disabled: boolean; currentCode?: string; onChange: (code: string) => void; onAddCurrency: () => void;
+function CurrencyPicker({ id = "account-currency", currencies, value, disabled, currentCode, onChange, onAddCurrency }: {
+  id?: string; currencies: CurrencyDefinition[]; value: string; disabled: boolean; currentCode?: string; onChange: (code: string) => void; onAddCurrency: () => void;
 }) {
   const [query, setQuery] = useState(value); const [open, setOpen] = useState(false); const [active, setActive] = useState(0);
   const root = useRef<HTMLDivElement>(null);
@@ -64,8 +64,8 @@ function CurrencyPicker({ currencies, value, disabled, currentCode, onChange, on
   const filtered = available.filter((item) => !search || item.code.toLocaleLowerCase().includes(search) || item.name.toLocaleLowerCase().includes(search));
   function choose(code: string) { onChange(code); setQuery(code); setOpen(false); }
   return <div className="category-picker" ref={root}>
-    <div className="category-input-wrap"><Search size={15} /><Input id="account-currency" role="combobox" aria-expanded={open} aria-controls="account-currency-list" autoComplete="off" disabled={disabled}
-      aria-activedescendant={open && filtered[active] ? `currency-option-${filtered[active].code}` : undefined}
+    <div className="category-input-wrap"><Search size={15} /><Input id={id} role="combobox" aria-expanded={open} aria-controls={`${id}-list`} autoComplete="off" disabled={disabled}
+      aria-activedescendant={open && filtered[active] ? `${id}-option-${filtered[active].code}` : undefined}
       value={query} onClick={() => { if (!disabled) { setQuery(""); setOpen(true); setActive(0); } }} onFocus={() => { if (!disabled) { setQuery(""); setOpen(true); setActive(0); } }}
       onChange={(event) => { setQuery(event.target.value.toUpperCase()); setOpen(true); setActive(0); }}
       onKeyDown={(event) => {
@@ -74,8 +74,8 @@ function CurrencyPicker({ currencies, value, disabled, currentCode, onChange, on
         if (event.key === "ArrowUp") { event.preventDefault(); setOpen(true); setActive((index) => Math.max(0, index - 1)); }
         if (event.key === "Enter" && open && filtered[active]) { event.preventDefault(); choose(filtered[active].code); }
       }} placeholder="Search currencies" /><ChevronDown size={15} /></div>
-    {open && <div className="category-popover" id="account-currency-list" role="listbox">
-      {filtered.length ? filtered.map((item, index) => <button type="button" id={`currency-option-${item.code}`} role="option" aria-selected={item.code === value} className={index === active ? "active" : ""} key={item.code} onMouseEnter={() => setActive(index)} onClick={() => choose(item.code)}><span><strong>{item.code}</strong> — {item.name}</span>{item.code === value && <Check size={15} />}</button>) : <p className="category-empty">No matching currency</p>}
+    {open && <div className="category-popover" id={`${id}-list`} role="listbox">
+      {filtered.length ? filtered.map((item, index) => <button type="button" id={`${id}-option-${item.code}`} role="option" aria-selected={item.code === value} className={index === active ? "active" : ""} key={item.code} onMouseEnter={() => setActive(index)} onClick={() => choose(item.code)}><span><strong>{item.code}</strong> — {item.name}</span>{item.code === value && <Check size={15} />}</button>) : <p className="category-empty">No matching currency</p>}
       <button type="button" className="create-category" onClick={() => { setOpen(false); setQuery(value); onAddCurrency(); }}><Plus size={14} /> Add a new currency</button>
     </div>}
   </div>;
@@ -92,25 +92,53 @@ export function AccountDialog({ open, onOpenChange, currencies, account, default
   const [opening, setOpening] = useState("0.00");
   const [color, setColor] = useState<string>(ACCOUNT_COLORS[0]);
   const [currencyCode, setCurrencyCode] = useState("MYR"); const [rate, setRate] = useState("1.00");
-  const [addingCurrency, setAddingCurrency] = useState(false); const [newCode, setNewCode] = useState(""); const [newName, setNewName] = useState(""); const [newSymbol, setNewSymbol] = useState("");
+  const [additionalCurrencies, setAdditionalCurrencies] = useState<Array<{ currencyCode: string; opening: string; rate: string }>>([]);
+  const [nextCurrency, setNextCurrency] = useState("");
+  const [addingCurrency, setAddingCurrency] = useState<"primary" | "additional" | null>(null); const [currencyError, setCurrencyError] = useState(""); const [creatingCurrency, setCreatingCurrency] = useState(false); const [newCode, setNewCode] = useState(""); const [newName, setNewName] = useState(""); const [newSymbol, setNewSymbol] = useState("");
   const [error, setError] = useState(""); const [saving, setSaving] = useState(false); const [confirmDelete, setConfirmDelete] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!open) return;
     setName(account?.name || ""); setType(accountDialogType(account, defaultType));
     setOpening(account ? moneyInput(account.openingBalance) : "0.00"); setColor(account?.color || ACCOUNT_COLORS[0]);
-    setCurrencyCode(account?.currencyCode || "MYR"); setRate(moneyInput(account?.currentRate ?? 100)); setAddingCurrency(false); setError(""); setConfirmDelete(false);
+    const holdings = account ? accountCurrencies(account) : [];
+    setCurrencyCode(holdings[0]?.currencyCode || "MYR"); setRate(moneyInput(holdings[0]?.currentRate ?? 100));
+    setAdditionalCurrencies(holdings.slice(1).map((item) => ({ currencyCode: item.currencyCode, opening: moneyInput(item.openingBalance), rate: moneyInput(item.currentRate) })));
+    setNextCurrency(""); setAddingCurrency(null); setError(""); setConfirmDelete(false);
     window.setTimeout(() => nameRef.current?.focus(), 50);
   }, [open, account, defaultType]);
+  function openCurrencyDialog(target: "primary" | "additional") {
+    setNewCode(""); setNewName(""); setNewSymbol(""); setCurrencyError(""); setAddingCurrency(target);
+  }
+  async function createCurrency(event: FormEvent) {
+    event.preventDefault(); event.stopPropagation();
+    if (creatingCurrency) return;
+    setCreatingCurrency(true); setCurrencyError("");
+    try {
+      const created = await onCreateCurrency({ code: newCode, name: newName, symbol: newSymbol || null });
+      if (addingCurrency === "additional") setNextCurrency(created.code);
+      else { setCurrencyCode(created.code); setRate(created.code === "MYR" ? "1.00" : "0.00"); }
+      setAddingCurrency(null);
+    } catch (reason) { setCurrencyError(errorMessage(reason, "Could not add currency.")); }
+    finally { setCreatingCurrency(false); }
+  }
   async function submit(event: FormEvent) {
     event.preventDefault(); const amount = parseMoney(opening);
     if (!name.trim()) return setError("Enter an account name.");
+    if (type === "investment" && additionalCurrencies.length) return setError("Investment accounts support only one currency. Remove additional currencies before saving.");
     if (amount === null) return setError("Enter an opening balance.");
     const parsedRate = currencyCode === "MYR" ? 100 : parseMoney(rate);
     if (!currencies.some((item) => item.code === currencyCode && (!item.archived || item.code === account?.currencyCode))) return setError("Choose an available currency.");
     if (parsedRate === null || parsedRate <= 0) return setError("Enter a positive conversion rate.");
+    const currencyBalances = [{ currencyCode, openingBalance: amount, currentRate: parsedRate, rateUpdatedAt: account?.rateUpdatedAt || "" }];
+    for (const item of additionalCurrencies) {
+      const itemOpening = parseMoney(item.opening); const itemRate = item.currencyCode === "MYR" ? 100 : parseMoney(item.rate);
+      if (itemOpening === null) return setError(`Enter an opening balance for ${item.currencyCode}.`);
+      if (itemRate === null || itemRate <= 0) return setError(`Enter a positive conversion rate for ${item.currencyCode}.`);
+      currencyBalances.push({ currencyCode: item.currencyCode, openingBalance: itemOpening, currentRate: itemRate, rateUpdatedAt: "" });
+    }
     setSaving(true); setError("");
-    try { await onSubmit({ name, type, openingBalance: amount, color, currencyCode, currentRate: parsedRate }); onOpenChange(false); }
+    try { await onSubmit({ name, type, openingBalance: amount, color, currencyCode, currentRate: parsedRate, currencyBalances }); onOpenChange(false); }
     catch (reason) { setError(errorMessage(reason, "Could not save the account.")); }
     finally { setSaving(false); }
   }
@@ -127,19 +155,42 @@ export function AccountDialog({ open, onOpenChange, currencies, account, default
     footer={confirmDelete ? <><p className="mr-auto text-sm text-red-700">Remove this account? All transactions except transfers will be deleted.</p><Button type="button" variant="secondary" onClick={() => setConfirmDelete(false)} disabled={saving}>Keep it</Button><Button type="button" variant="danger" onClick={() => void remove()} disabled={saving}>{saving ? "Deleting…" : "Yes, remove"}</Button></> : <>{account && onDelete && <Button className="mr-auto" type="button" variant="ghost" onClick={() => setConfirmDelete(true)} disabled={saving}>Delete</Button>}<Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="account-form" disabled={saving}>{saving ? "Saving…" : account ? "Save changes" : "Add account"}</Button></>}>
     <form id="account-form" onSubmit={submit} className="form-stack" autoComplete="off">
       <Field label="Account name" htmlFor="account-name"><Input ref={nameRef} id="account-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Daily wallet" maxLength={80} /></Field>
-      <Field label="Account type" htmlFor="account-type" hint={tngManaged ? "TNG cards must remain Liquid cash for balance reconciliation." : undefined}><Select id="account-type" value={type} disabled={tngManaged} onChange={(e) => setType(e.target.value as AccountType)}><option value="liquid">Liquid cash</option><option value="investment">Investment</option></Select></Field>
-      <Field label="Currency" htmlFor="account-currency" hint={currencyLocked ? "Create a new account to use a different currency." : "Click to view all currencies, or type to search."}><CurrencyPicker currencies={currencies} value={currencyCode} currentCode={account?.currencyCode} disabled={tngManaged || currencyLocked} onChange={(code) => { setCurrencyCode(code); if (code === "MYR") setRate("1.00"); }} onAddCurrency={() => setAddingCurrency(true)} /></Field>
-      {addingCurrency && <div className="form-grid"><Field label="Code" htmlFor="new-currency-code"><Input id="new-currency-code" value={newCode} maxLength={3} onChange={(e) => setNewCode(e.target.value.toUpperCase())} /></Field><Field label="Display name" htmlFor="new-currency-name"><Input id="new-currency-name" value={newName} onChange={(e) => setNewName(e.target.value)} /></Field><Field label="Symbol (optional)" htmlFor="new-currency-symbol"><Input id="new-currency-symbol" value={newSymbol} onChange={(e) => setNewSymbol(e.target.value)} /></Field><Button type="button" variant="secondary" onClick={async () => { try { const created = await onCreateCurrency({ code: newCode, name: newName, symbol: newSymbol || null }); setCurrencyCode(created.code); setAddingCurrency(false); } catch (reason) { setError(errorMessage(reason, "Could not add currency.")); } }}>Save currency</Button></div>}
-      <Field label={`${type === "investment" ? "Initial money invested" : "Opening balance"} (${currencyCode})`} htmlFor="opening-balance" hint={tngManaged ? "Use the TNG Card balance checkpoints to correct this value." : account ? "Changing this recalculates the account's current figures." : undefined}>
-        <MoneyInput id="opening-balance" value={opening} onValueChange={setOpening} onRejectedPaste={setError} aria-label="Opening balance" disabled={tngManaged} />
-      </Field>
-      {currencyCode !== "MYR" && <Field label={`Rate · 1 ${currencyCode} = RM`} htmlFor="account-rate" hint="Manual rate with two decimal places."><MoneyInput id="account-rate" value={rate} onValueChange={setRate} onRejectedPaste={setError} /></Field>}
-      {currencyCode !== "MYR" && parseMoney(opening) !== null && parseMoney(rate) !== null && <p className="field-hint">MYR preview: {moneyInput(toMyr(parseMoney(opening)!, parseMoney(rate)) ?? 0)}</p>}
+      <Field label="Account type" htmlFor="account-type" hint={tngManaged ? "TNG cards must remain Liquid cash for balance reconciliation." : undefined}><Select id="account-type" value={type} disabled={tngManaged} onChange={(e) => { const nextType = e.target.value as AccountType; if (nextType === "investment" && additionalCurrencies.length) { setError("Remove additional currencies before changing this account to an investment."); return; } setType(nextType); setNextCurrency(""); setError(""); }}><option value="liquid">Liquid cash</option><option value="investment">Investment</option></Select></Field>
+      <Field label="Currency" htmlFor="account-currency" hint={currencyLocked ? "Create a new account to use a different currency." : "Click to view all currencies, or type to search."}><CurrencyPicker currencies={currencies.filter((item) => !additionalCurrencies.some((row) => row.currencyCode === item.code))} value={currencyCode} currentCode={account?.currencyCode} disabled={tngManaged || currencyLocked} onChange={(code) => { setCurrencyCode(code); if (nextCurrency === code) setNextCurrency(""); if (code !== currencyCode) setRate(code === "MYR" ? "1.00" : "0.00"); }} onAddCurrency={() => openCurrencyDialog("primary")} /></Field>
+      <section className="account-currency-section" aria-labelledby="primary-currency-heading">
+        <div className="account-currency-heading"><strong id="primary-currency-heading">{currencyCode}</strong><span>Primary currency</span></div>
+        <div className="form-grid">
+          <Field label={type === "investment" ? "Initial money invested" : "Opening balance"} htmlFor="opening-balance" hint={tngManaged ? "Use TNG balance checkpoints to correct this value." : undefined}>
+            <MoneyInput id="opening-balance" value={opening} onValueChange={setOpening} onRejectedPaste={setError} disabled={tngManaged} />
+          </Field>
+          <Field label={`Rate · 1 ${currencyCode} = RM`} htmlFor="account-rate" hint={currencyCode === "MYR" ? "Fixed MYR rate." : "Manual rate with two decimal places."}>
+            <MoneyInput id="account-rate" value={currencyCode === "MYR" ? "1.00" : rate} onValueChange={setRate} onRejectedPaste={setError} disabled={currencyCode === "MYR" || tngManaged} />
+          </Field>
+        </div>
+        {currencyCode !== "MYR" && (parseMoney(rate) ?? 0) > 0 && parseMoney(opening) !== null && <p className="field-hint">MYR preview: {moneyInput(toMyr(parseMoney(opening)!, parseMoney(rate)) ?? 0)}</p>}
+      </section>
+      {!tngManaged && additionalCurrencies.map((item, index) => <section className="account-currency-section account-currency-extra" key={item.currencyCode} aria-labelledby={`heading-${item.currencyCode}`}>
+        <div className="account-currency-heading"><strong id={`heading-${item.currencyCode}`}>{item.currencyCode}</strong><span>Additional currency</span></div>
+        <div className="account-currency-fields">
+          <Field label={type === "investment" ? "Initial money invested" : "Opening balance"} htmlFor={`opening-${item.currencyCode}`}><MoneyInput id={`opening-${item.currencyCode}`} value={item.opening} onValueChange={(value) => setAdditionalCurrencies((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, opening: value } : row))} onRejectedPaste={setError} /></Field>
+          <Field label={`Rate · 1 ${item.currencyCode} = RM`} htmlFor={`rate-${item.currencyCode}`} hint={item.currencyCode === "MYR" ? "Fixed MYR rate." : "Manual rate with two decimal places."}><MoneyInput id={`rate-${item.currencyCode}`} value={item.currencyCode === "MYR" ? "1.00" : item.rate} disabled={item.currencyCode === "MYR"} onValueChange={(value) => setAdditionalCurrencies((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, rate: value } : row))} onRejectedPaste={setError} /></Field>
+          <button type="button" className="category-icon-action category-icon-action-remove" aria-label={`Remove ${item.currencyCode}`} title={`Remove ${item.currencyCode}`} onClick={() => setAdditionalCurrencies((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}><Trash2 size={16} /></button>
+        </div>
+      </section>)}
+      {!tngManaged && type === "liquid" && <div className="form-grid"><Field label="Add another currency (optional)" htmlFor="additional-currency" hint="Click to view all currencies, or type to search."><CurrencyPicker id="additional-currency" currencies={currencies.filter((item) => item.code !== currencyCode && !additionalCurrencies.some((row) => row.currencyCode === item.code))} value={nextCurrency} disabled={false} onChange={setNextCurrency} onAddCurrency={() => openCurrencyDialog("additional")} /></Field><Button type="button" variant="secondary" disabled={!nextCurrency} onClick={() => { setAdditionalCurrencies((rows) => [...rows, { currencyCode: nextCurrency, opening: "0.00", rate: nextCurrency === "MYR" ? "1.00" : "0.00" }]); setNextCurrency(""); }}><Plus size={14} /> Add currency</Button></div>}
       <Field label="Card color" htmlFor="account-color-preview">
         <div className="color-picker" role="radiogroup" aria-label="Account card color">{ACCOUNT_COLORS.map((option) => <button key={option} type="button" role="radio" aria-checked={color === option} aria-label={`Select ${option} account color`} className={color === option ? "selected" : ""} style={{ backgroundColor: option, color: accountTextColor(option) }} onClick={() => setColor(option)}>{color === option && <Check size={16} />}</button>)}</div>
         <div id="account-color-preview" className="account-color-preview" style={{ backgroundColor: color, color: accountTextColor(color) }}><span>{name.trim() || "Account preview"}</span><strong>{moneyInput(parseMoney(opening) || 0)}</strong></div>
       </Field>
     </form>
+    <Dialog open={open && addingCurrency !== null} onOpenChange={(value) => { if (!value && !creatingCurrency) setAddingCurrency(null); }} title="Create currency" description="Add a currency to your list and select it for this account." error={currencyError} width="sm"
+      footer={<><Button type="button" variant="secondary" disabled={creatingCurrency} onClick={() => setAddingCurrency(null)}>Cancel</Button><Button type="submit" form="create-currency-form" disabled={creatingCurrency}>{creatingCurrency ? "Creating…" : "Create currency"}</Button></>}>
+      <form id="create-currency-form" onSubmit={createCurrency} className="form-stack" autoComplete="off">
+        <Field label="Code" htmlFor="new-currency-code"><Input id="new-currency-code" value={newCode} maxLength={3} disabled={creatingCurrency} onChange={(e) => setNewCode(e.target.value.toUpperCase())} placeholder="e.g. NZD" /></Field>
+        <Field label="Display name" htmlFor="new-currency-name"><Input id="new-currency-name" value={newName} disabled={creatingCurrency} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. New Zealand Dollar" /></Field>
+        <Field label="Symbol (optional)" htmlFor="new-currency-symbol"><Input id="new-currency-symbol" value={newSymbol} disabled={creatingCurrency} onChange={(e) => setNewSymbol(e.target.value)} placeholder="e.g. NZ$" /></Field>
+      </form>
+    </Dialog>
   </Dialog>;
 }
 
@@ -205,8 +256,9 @@ export function TransactionDialog(props: TransactionDialogProps) {
 
 function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, initialKind = "expense", initialAccountId,
   initialDestinationId, fixedKind, fixedAccountId, fixedDestinationId, onSubmit, onDelete, onCreateCategory, tngTiming = false }: TransactionDialogProps) {
-  const [kind, setKind] = useState<TransactionKind>(initialKind); const [amount, setAmount] = useState("");
+  const [kind, setKind] = useState<TransactionKind>(initialKind); const [amount, setAmount] = useState("0.00");
   const [accountId, setAccountId] = useState(""); const [destinationId, setDestinationId] = useState("");
+  const [currencyCode, setCurrencyCode] = useState("MYR");
   const [category, setCategory] = useState(""); const [date, setDate] = useState(todayIso());
   const [effectiveAt, setEffectiveAt] = useState(localDateTimeInput());
   const [description, setDescription] = useState(""); const [error, setError] = useState("");
@@ -224,15 +276,17 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
     if (initializedForCurrentOpen.current) return;
     initializedForCurrentOpen.current = true;
     const startingKind = transaction?.kind || fixedKind || initialKind;
-    setKind(startingKind); setAmount(transaction ? moneyInput(transaction.amount) : "");
+    setKind(startingKind); setAmount(transaction ? moneyInput(transaction.amount) : "0.00");
     const originalAccountActive = !!transaction && snapshot.accounts.some((item) => item.id === transaction.accountId && !item.deletedAt);
     const originalDestinationActive = !!transaction?.destinationAccountId && snapshot.accounts.some((item) => item.id === transaction.destinationAccountId && !item.deletedAt);
     setAccountId(transaction ? originalAccountActive ? transaction.accountId : "" : fixedAccountId || preferredAccount);
     setDestinationId(transaction ? originalDestinationActive ? transaction.destinationAccountId || "" : "" : fixedDestinationId || "");
+    const startingAccountId = transaction ? transaction.accountId : fixedAccountId || preferredAccount;
+    setCurrencyCode(transaction?.currencyCode || accountCurrencies(snapshot.accounts.find((item) => item.id === startingAccountId) || availableAccounts[0]!).at(0)?.currencyCode || "MYR");
     setCategory(transactionCategoryOnOpen(transaction)); setDate(transaction?.date || todayIso());
     setEffectiveAt(transaction?.effectiveAt?.slice(0, 16) || (transaction ? `${transaction.date}T12:00` : localDateTimeInput()));
     setDescription(transaction?.description || ""); setError(""); setConfirmDelete(false);
-    setCollections(transaction ? snapshot.expenseCollections.filter((item) => item.transactionId === transaction.id).map((item) => ({ key: item.id, id: item.id, personName: item.personName, amount: moneyInput(item.amount), receivedAmount: item.receivedAmount ? moneyInput(item.receivedAmount) : "", collected: item.collected, receivingAccountId: item.receivingAccountId, collectedDate: item.collectedDate })) : []);
+    setCollections(transaction ? snapshot.expenseCollections.filter((item) => item.transactionId === transaction.id).map((item) => ({ key: item.id, id: item.id, personName: item.personName, amount: moneyInput(item.amount), receivedAmount: item.receivedAmount ? moneyInput(item.receivedAmount) : "0.00", receivedCurrencyCode: item.receivedCurrencyCode, collected: item.collected, receivingAccountId: item.receivingAccountId, collectedDate: item.collectedDate })) : []);
     window.setTimeout(() => amountRef.current?.focus(), 50);
   }, [open, transaction, fixedKind, fixedAccountId, fixedDestinationId, initialKind, initialDestinationId, preferredAccount, availableAccounts]);
   function changeKind(next: TransactionKind) {
@@ -260,8 +314,9 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
     if (kind === "transfer" && (!destinationId || accountId === destinationId)) return setError("Choose two different accounts for a transfer.");
     const source = snapshot.accounts.find((item) => item.id === accountId);
     const destination = snapshot.accounts.find((item) => item.id === destinationId);
-    if (kind === "transfer" && source?.currencyCode !== destination?.currencyCode) return setError("Transfers require two accounts with the same currency.");
-    const parsedRate = source?.currencyCode === "MYR" ? 100 : source?.currentRate;
+    const sourceHolding = source ? accountCurrency(source, currencyCode) : null;
+    if (kind === "transfer" && !accountCurrency(destination, currencyCode)) return setError("The destination account does not support that currency.");
+    const parsedRate = currencyCode === "MYR" ? 100 : sourceHolding?.currentRate;
     if (!parsedRate || parsedRate <= 0) return setError("Set a conversion rate on the selected account first.");
     if (kind !== "transfer" && !category.trim()) return setError("Choose or create a category.");
     const collectionInputs: ExpenseCollectionInput[] = [];
@@ -271,14 +326,15 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
       if (rowAmount === null || rowAmount <= 0) return setError("Every collection amount must be greater than zero.");
       const receivingId = row.collected ? row.receivingAccountId || accountId : null;
       const receiving = snapshot.accounts.find((item) => item.id === receivingId);
-      if (row.collected && source?.currencyCode !== receiving?.currencyCode) return setError("Collections must be received into an account with the same currency.");
+      const receivedCurrencyCode = row.collected ? row.receivedCurrencyCode || accountCurrencies(receiving!)[0]?.currencyCode : null;
+      if (row.collected && (!receiving || !accountCurrency(receiving, receivedCurrencyCode!))) return setError("Choose a valid receipt currency.");
       const actualReceived = row.collected ? rowAmount : null;
-      collectionInputs.push({ id: row.id, personName: row.personName, amount: rowAmount, receivedAmount: actualReceived, collected: row.collected, receivingAccountId: receivingId, collectedDate: row.collected ? row.collectedDate || todayIso() : null });
+      collectionInputs.push({ id: row.id, personName: row.personName, amount: rowAmount, receivedAmount: actualReceived, receivedCurrencyCode, collected: row.collected, receivingAccountId: receivingId, collectedDate: row.collected ? row.collectedDate || todayIso() : null });
     }
     if (collectionInputs.reduce((sum, row) => sum + row.amount, 0) > minor) return setError("Total collection amounts cannot exceed the original expense.");
     setSaving(true); setError("");
     try {
-      await onSubmit({ kind, amount: minor, rate: parsedRate, destinationAmount: kind === "transfer" ? minor : null, accountId, destinationAccountId: kind === "transfer" ? destinationId : null,
+      await onSubmit({ kind, amount: minor, currencyCode, destinationCurrencyCode: kind === "transfer" ? currencyCode : null, rate: parsedRate, destinationAmount: kind === "transfer" ? minor : null, accountId, destinationAccountId: kind === "transfer" ? destinationId : null,
         category: kind === "transfer" ? null : category, date: tngTiming ? effectiveAt.slice(0, 10) : date,
         effectiveAt: tngTiming ? normalizeLocalDateTime(effectiveAt) : null, description: description || null, collections: kind === "expense" ? collectionInputs : [] });
       onOpenChange(false);
@@ -295,10 +351,10 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
   const destinationName = snapshot.accounts.find((item) => item.id === destinationId)?.name;
   const sourceAccount = snapshot.accounts.find((item) => item.id === accountId);
   const destinationAccount = snapshot.accounts.find((item) => item.id === destinationId);
-  const addCollection = () => setCollections((items) => [...items, { key: `draft_${Date.now()}_${items.length}`, personName: "", amount: "", receivedAmount: "", collected: false, receivingAccountId: null, collectedDate: null }]);
+  const addCollection = () => setCollections((items) => [...items, { key: `draft_${Date.now()}_${items.length}`, personName: "", amount: "0.00", receivedAmount: "0.00", collected: false, receivingAccountId: null, collectedDate: null }]);
   const updateCollection = (key: string, input: Partial<CollectionDraft>) => setCollections((items) => items.map((item) => item.key === key ? { ...item, ...input } : item));
   const removeCollection = (row: CollectionDraft) => { if (row.collected && !window.confirm(`Remove ${row.personName || "this person"}? The linked collection credit will be reversed.`)) return; setCollections((items) => items.filter((item) => item.key !== row.key)); };
-  const toggleCollected = (row: CollectionDraft, collected: boolean) => updateCollection(row.key, { collected, receivingAccountId: collected ? row.receivingAccountId || accountId : row.receivingAccountId, collectedDate: collected ? row.collectedDate || todayIso() : row.collectedDate });
+  const toggleCollected = (row: CollectionDraft, collected: boolean) => { const receivingId = row.receivingAccountId || accountId; const receiving = snapshot.accounts.find((item) => item.id === receivingId); updateCollection(row.key, { collected, receivingAccountId: collected ? receivingId : row.receivingAccountId, receivedCurrencyCode: collected ? row.receivedCurrencyCode || accountCurrencies(receiving!)[0]?.currencyCode || null : row.receivedCurrencyCode, collectedDate: collected ? row.collectedDate || todayIso() : row.collectedDate }); };
   return <Dialog open={open} onOpenChange={(value) => !saving && onOpenChange(value)} title={transaction ? "Edit transaction" : tngTiming ? fixedKind === "transfer" ? "Reload TNG card" : fixedKind === "expense" ? "Add TNG expense" : "Add TNG card movement" : "Add cash transaction"}
     description={tngTiming ? "Use the time the movement happened so TNG balance intervals stay accurate." : undefined} width={kind === "expense" ? "lg" : "md"}
     error={error}
@@ -306,16 +362,17 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
     <form id="transaction-form" onSubmit={submit} className="form-stack">
       {!fixedKind && <Segmented value={kind} onChange={changeKind} ariaLabel="Transaction type" options={[{ value: "expense", label: "Expense" }, { value: "income", label: "Income" }, { value: "transfer", label: "Transfer" }]} />}
       <div className="form-grid">
-        <Field label={`Amount (${sourceAccount?.currencyCode || "currency"})`} htmlFor="transaction-amount"><MoneyInput ref={amountRef} id="transaction-amount" value={amount} onValueChange={setAmount} onRejectedPaste={setError} /></Field>
+        <Field label={`Amount (${currencyCode || "currency"})`} htmlFor="transaction-amount"><MoneyInput ref={amountRef} id="transaction-amount" value={amount} onValueChange={setAmount} onRejectedPaste={setError} /></Field>
         {tngTiming
           ? <Field label="Movement date & time" htmlFor="transaction-time" hint={transaction && !transaction.effectiveAt ? "Choose whether it occurred before or after the card balance update that day." : undefined}><Input id="transaction-time" type="datetime-local" step="60" value={effectiveAt} onChange={(e) => { setEffectiveAt(e.target.value); setDate(e.target.value.slice(0, 10)); }} /></Field>
           : <Field label="Date" htmlFor="transaction-date"><Input id="transaction-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>}
       </div>
-      <Field label={kind === "transfer" ? "From account" : "Account"} htmlFor="transaction-account"><Select id="transaction-account" value={accountId} disabled={!!fixedAccountId} onChange={(e) => { const nextId = e.target.value; const nextAccount = snapshot.accounts.find((item) => item.id === nextId); setAccountId(nextId); if (destinationAccount && destinationAccount.currencyCode !== nextAccount?.currencyCode) setDestinationId(""); }}><option value="" disabled>Choose an account</option>{availableAccounts.filter((item) => item.id !== fixedDestinationId && (!fixedDestinationId || item.currencyCode === snapshot.accounts.find((account) => account.id === fixedDestinationId)?.currencyCode)).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
-      {kind === "transfer" ? <><div className="transfer-preview"><span>{sourceName || "From"}</span><ArrowRight size={16} /><span>{destinationName || "To"}</span></div><Field label="To account" htmlFor="destination-account"><Select id="destination-account" value={destinationId} disabled={!!fixedDestinationId} onChange={(e) => setDestinationId(e.target.value)}><option value="" disabled>Choose a destination</option>{availableAccounts.filter((item) => item.id !== accountId && (!sourceAccount || item.currencyCode === sourceAccount.currencyCode)).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field></>
+      <Field label={kind === "transfer" ? "From account" : "Account"} htmlFor="transaction-account"><Select id="transaction-account" value={accountId} disabled={!!fixedAccountId} onChange={(e) => { const nextId = e.target.value; const nextAccount = snapshot.accounts.find((item) => item.id === nextId); const nextCode = accountCurrencies(nextAccount!)[0]?.currencyCode || "MYR"; setAccountId(nextId); setCurrencyCode(nextCode); if (destinationAccount && !accountCurrency(destinationAccount, nextCode)) setDestinationId(""); }}><option value="" disabled>Choose an account</option>{availableAccounts.filter((item) => item.id !== fixedDestinationId && (!fixedDestinationId || accountCurrencies(item).some((holding) => accountCurrency(snapshot.accounts.find((account) => account.id === fixedDestinationId)!, holding.currencyCode)))).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
+      {sourceAccount && accountCurrencies(sourceAccount).length > 1 && <Field label="Currency" htmlFor="transaction-currency"><Select id="transaction-currency" value={currencyCode} onChange={(event) => { setCurrencyCode(event.target.value); if (destinationAccount && !accountCurrency(destinationAccount, event.target.value)) setDestinationId(""); }}>{accountCurrencies(sourceAccount).map((item) => <option key={item.currencyCode} value={item.currencyCode}>{item.currencyCode}</option>)}</Select></Field>}
+      {kind === "transfer" ? <><div className="transfer-preview"><span>{sourceName || "From"}</span><ArrowRight size={16} /><span>{destinationName || "To"}</span></div><Field label="To account" htmlFor="destination-account"><Select id="destination-account" value={destinationId} disabled={!!fixedDestinationId} onChange={(e) => setDestinationId(e.target.value)}><option value="" disabled>Choose a destination</option>{availableAccounts.filter((item) => item.id !== accountId && accountCurrencies(item).some((holding) => holding.currencyCode === currencyCode)).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field></>
       : <Field label="Category" htmlFor="transaction-category"><CategoryPicker id="transaction-category" kind={kind} categories={snapshot.categories} value={category} onChange={setCategory} onCreate={onCreateCategory} currentHistorical={transaction?.category} /></Field>}
       <Field label="Description (optional)" htmlFor="transaction-description"><Textarea id="transaction-description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Add a short note" maxLength={240} /></Field>
-      {kind === "expense" && <section className="collection-editor"><div className="collection-editor-heading"><div><strong>Collect from others</strong><span>Optional</span></div><Button type="button" size="sm" variant="secondary" onClick={addCollection}><Plus size={14} /> Add person</Button></div>{collections.length > 0 && <div className="collection-rows">{collections.map((row) => <div className="collection-row" key={row.key}><div className="collection-row-main"><Input aria-label="Person name" value={row.personName} onChange={(event) => updateCollection(row.key, { personName: event.target.value })} placeholder="Name" maxLength={80} /><MoneyInput aria-label={`Amount to collect from ${row.personName || "person"}`} value={row.amount} onValueChange={(value) => updateCollection(row.key, { amount: value })} onRejectedPaste={setError} placeholder="Amount" /><label className="collection-check"><input type="checkbox" checked={row.collected} onChange={(event) => toggleCollected(row, event.target.checked)} /><span>Collected</span></label><button type="button" className="collection-remove" onClick={() => removeCollection(row)} aria-label={`Remove ${row.personName || "collection row"}`}><Trash2 size={15} /></button></div>{row.collected && <div className="collection-received"><span>Received into</span><Select aria-label={`Receiving account for ${row.personName || "collection"}`} value={row.receivingAccountId || accountId} onChange={(event) => updateCollection(row.key, { receivingAccountId: event.target.value })}>{snapshot.accounts.filter((item) => item.type === "liquid" && !item.deletedAt && (!sourceAccount || item.currencyCode === sourceAccount.currencyCode)).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select><Input aria-label={`Collection date for ${row.personName || "collection"}`} type="date" value={row.collectedDate || todayIso()} onChange={(event) => updateCollection(row.key, { collectedDate: event.target.value })} /></div>}</div>)}</div>}</section>}
+      {kind === "expense" && <section className="collection-editor"><div className="collection-editor-heading"><div><strong>Collect from others</strong><span>Optional</span></div><Button type="button" size="sm" variant="secondary" onClick={addCollection}><Plus size={14} /> Add person</Button></div>{collections.length > 0 && <div className="collection-rows">{collections.map((row) => { const receiving = snapshot.accounts.find((item) => item.id === (row.receivingAccountId || accountId)); return <div className="collection-row" key={row.key}><div className="collection-row-main"><Input aria-label="Person name" value={row.personName} onChange={(event) => updateCollection(row.key, { personName: event.target.value })} placeholder="Name" maxLength={80} /><MoneyInput aria-label={`Amount to collect from ${row.personName || "person"}`} value={row.amount} onValueChange={(value) => updateCollection(row.key, { amount: value })} onRejectedPaste={setError} placeholder="Amount" /><label className="collection-check"><input type="checkbox" checked={row.collected} onChange={(event) => toggleCollected(row, event.target.checked)} /><span>Collected</span></label><button type="button" className="collection-remove" onClick={() => removeCollection(row)} aria-label={`Remove ${row.personName || "collection row"}`}><Trash2 size={15} /></button></div>{row.collected && <div className="collection-received"><span>Received into</span><Select aria-label={`Receiving account for ${row.personName || "collection"}`} value={row.receivingAccountId || accountId} onChange={(event) => { const next = snapshot.accounts.find((item) => item.id === event.target.value); updateCollection(row.key, { receivingAccountId: event.target.value, receivedCurrencyCode: accountCurrencies(next!)[0]?.currencyCode || null }); }}>{snapshot.accounts.filter((item) => item.type === "liquid" && !item.deletedAt).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select>{receiving && accountCurrencies(receiving).length > 1 && <Select aria-label={`Receiving currency for ${row.personName || "collection"}`} value={row.receivedCurrencyCode || accountCurrencies(receiving)[0].currencyCode} onChange={(event) => updateCollection(row.key, { receivedCurrencyCode: event.target.value })}>{accountCurrencies(receiving).map((item) => <option key={item.currencyCode} value={item.currencyCode}>{item.currencyCode}</option>)}</Select>}<Input aria-label={`Collection date for ${row.personName || "collection"}`} type="date" value={row.collectedDate || todayIso()} onChange={(event) => updateCollection(row.key, { collectedDate: event.target.value })} /></div>}</div>; })}</div>}</section>}
     </form>
   </Dialog>;
 }
@@ -327,12 +384,13 @@ function InvestmentTransactionDialog({ open, onOpenChange, snapshot, transaction
   const cashAccounts = snapshot.accounts.filter((item) => item.type === "liquid" && !item.deletedAt && (!tngAccountIds.has(item.id) || item.id === currentCashEndpoint));
   const [action, setAction] = useState<"invest" | "withdraw">("invest");
   const [investmentId, setInvestmentId] = useState(""); const [cashId, setCashId] = useState("");
-  const [amount, setAmount] = useState(""); const [date, setDate] = useState(todayIso()); const [description, setDescription] = useState("");
+  const [investmentCurrency, setInvestmentCurrency] = useState("MYR");
+  const [amount, setAmount] = useState("0.00"); const [date, setDate] = useState(todayIso()); const [description, setDescription] = useState("");
   const [error, setError] = useState(""); const [saving, setSaving] = useState(false); const [confirmDelete, setConfirmDelete] = useState(false);
   const amountRef = useRef<HTMLInputElement>(null);
   const fixedInvestment = !!initialAccountId && investmentAccounts.some((item) => item.id === initialAccountId) && !transaction;
   const selectedInvestment = investmentAccounts.find((item) => item.id === investmentId);
-  const compatibleCashAccounts = cashAccounts.filter((item) => !selectedInvestment || item.currencyCode === selectedInvestment.currencyCode);
+  const compatibleCashAccounts = cashAccounts.filter((item) => !selectedInvestment || accountCurrencies(item).some((holding) => holding.currencyCode === investmentCurrency));
   useEffect(() => {
     if (!open) return;
     const originalSource = transaction ? snapshot.accounts.find((item) => item.id === transaction.accountId) : null;
@@ -343,8 +401,9 @@ function InvestmentTransactionDialog({ open, onOpenChange, snapshot, transaction
     const originalCash = originalSource?.type === "liquid" ? originalSource : originalDestination?.type === "liquid" ? originalDestination : null;
     setAction(sourceIsInvestment ? "withdraw" : "invest");
     setInvestmentId(transaction ? originalInvestment && !originalInvestment.deletedAt ? originalInvestment.id : "" : initialAccountId || investmentAccounts[0]?.id || "");
+    setInvestmentCurrency(transaction?.currencyCode || accountCurrencies(originalInvestment || investmentAccounts.find((item) => item.id === initialAccountId) || investmentAccounts[0])[0]?.currencyCode || "MYR");
     setCashId(transaction ? originalCash && !originalCash.deletedAt ? originalCash.id : "" : "");
-    setAmount(transaction ? moneyInput(transaction.amount) : ""); setDate(transaction?.date || todayIso());
+    setAmount(transaction ? moneyInput(transaction.amount) : "0.00"); setDate(transaction?.date || todayIso());
     setDescription(transaction?.description || ""); setError(""); setConfirmDelete(false);
     window.setTimeout(() => amountRef.current?.focus(), 50);
   }, [open, transaction, initialAccountId, snapshot.accounts, snapshot.tngCards]);
@@ -356,10 +415,10 @@ function InvestmentTransactionDialog({ open, onOpenChange, snapshot, transaction
     if (!date) return setError("Choose a transaction date.");
     const source = snapshot.accounts.find((item) => item.id === (action === "invest" ? cashId : investmentId))!;
     const destination = snapshot.accounts.find((item) => item.id === (action === "invest" ? investmentId : cashId))!;
-    if (source.currencyCode !== destination.currencyCode) return setError("Investment transfers require accounts with the same currency.");
+    if (!accountCurrency(source, investmentCurrency) || !accountCurrency(destination, investmentCurrency)) return setError("Both accounts must support the selected currency.");
     setSaving(true); setError("");
     try {
-      await onSubmit({ kind: "transfer", amount: minor, rate: source.currentRate, destinationAmount: minor, accountId: action === "invest" ? cashId : investmentId,
+      await onSubmit({ kind: "transfer", amount: minor, currencyCode: investmentCurrency, destinationCurrencyCode: investmentCurrency, rate: accountCurrency(source, investmentCurrency)?.currentRate, destinationAmount: minor, accountId: action === "invest" ? cashId : investmentId,
         destinationAccountId: action === "invest" ? investmentId : cashId, category: null, date, effectiveAt: null,
         description: description || null });
       onOpenChange(false);
@@ -378,8 +437,8 @@ function InvestmentTransactionDialog({ open, onOpenChange, snapshot, transaction
     footer={confirmDelete ? <><p className="mr-auto text-sm text-red-700">Delete this permanently?</p><Button variant="secondary" onClick={() => setConfirmDelete(false)} disabled={saving}>Keep it</Button><Button variant="danger" onClick={remove} disabled={saving}>Yes, delete</Button></> : <>{transaction && onDelete && <Button className="mr-auto" type="button" variant="ghost" onClick={() => setConfirmDelete(true)} disabled={saving}>Delete</Button>}<Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="investment-transaction-form" disabled={saving}>{saving ? "Saving…" : transaction ? "Save changes" : action === "invest" ? "Record investment" : "Record withdrawal"}</Button></>}>
     <form id="investment-transaction-form" onSubmit={submit} className="form-stack">
       <Segmented value={action} onChange={setAction} ariaLabel="Investment movement type" options={[{ value: "invest", label: "Invest" }, { value: "withdraw", label: "Withdraw" }]} />
-      <div className="form-grid"><Field label={`Amount (${snapshot.accounts.find((item) => item.id === (action === "invest" ? cashId : investmentId))?.currencyCode || "currency"})`} htmlFor="investment-amount"><MoneyInput ref={amountRef} id="investment-amount" value={amount} onValueChange={setAmount} onRejectedPaste={setError} /></Field><Field label="Date" htmlFor="investment-date"><Input id="investment-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field></div>
-      <Field label="Investment" htmlFor="investment-account"><Select id="investment-account" value={investmentId} disabled={fixedInvestment} onChange={(e) => { const nextId = e.target.value; const nextInvestment = investmentAccounts.find((item) => item.id === nextId); setInvestmentId(nextId); if (cashId && snapshot.accounts.find((item) => item.id === cashId)?.currencyCode !== nextInvestment?.currencyCode) setCashId(""); }}><option value="" disabled>Choose an investment</option>{investmentAccounts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
+      <div className="form-grid"><Field label={`Amount (${investmentCurrency || "currency"})`} htmlFor="investment-amount"><MoneyInput ref={amountRef} id="investment-amount" value={amount} onValueChange={setAmount} onRejectedPaste={setError} /></Field><Field label="Date" htmlFor="investment-date"><Input id="investment-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field></div>
+      <Field label="Investment" htmlFor="investment-account"><Select id="investment-account" value={investmentId} disabled={fixedInvestment} onChange={(e) => { const nextId = e.target.value; const nextInvestment = investmentAccounts.find((item) => item.id === nextId); const nextCode = accountCurrencies(nextInvestment)[0]?.currencyCode || "MYR"; setInvestmentId(nextId); setInvestmentCurrency(nextCode); if (cashId && !accountCurrency(snapshot.accounts.find((item) => item.id === cashId), nextCode)) setCashId(""); }}><option value="" disabled>Choose an investment</option>{investmentAccounts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
       <Field label={action === "invest" ? "Paid from" : "Deposit to"} htmlFor="investment-cash-account"><Select id="investment-cash-account" value={cashId} onChange={(e) => setCashId(e.target.value)}><option value="" disabled>Choose liquid cash</option>{compatibleCashAccounts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
       <Field label="Note (optional)" htmlFor="investment-description"><Textarea id="investment-description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder={action === "invest" ? "e.g. Monthly contribution" : "e.g. Partial withdrawal"} maxLength={240} /></Field>
     </form>
@@ -389,9 +448,9 @@ function InvestmentTransactionDialog({ open, onOpenChange, snapshot, transaction
 export function ValuationDialog({ open, onOpenChange, account, currency, onSubmit }: {
   open: boolean; onOpenChange: (value: boolean) => void; account: Account | null; currency: string; onSubmit: AsyncSubmit<ValuationInput>;
 }) {
-  const [value, setValue] = useState(""); const [date, setDate] = useState(todayIso()); const [note, setNote] = useState("");
+  const [value, setValue] = useState("0.00"); const [date, setDate] = useState(todayIso()); const [note, setNote] = useState("");
   const [error, setError] = useState(""); const [saving, setSaving] = useState(false);
-  useEffect(() => { if (open) { setValue(""); setDate(todayIso()); setNote(""); setError(""); } }, [open]);
+  useEffect(() => { if (open) { setValue("0.00"); setDate(todayIso()); setNote(""); setError(""); } }, [open]);
   async function submit(event: FormEvent) {
     event.preventDefault(); const minor = parseMoney(value); if (minor === null) return setError("Enter a current value."); if (!account) return;
     setSaving(true); setError(""); try { await onSubmit({ accountId: account.id, value: minor, date, note: note || null }); onOpenChange(false); }
@@ -407,9 +466,9 @@ export function TngSetupDialog({ open, onOpenChange, snapshot, onSubmit }: {
   open: boolean; onOpenChange: (value: boolean) => void; snapshot: Snapshot; onSubmit: AsyncSubmit<TngSetupInput>;
 }) {
   const [name, setName] = useState("TNG Card");
-  const [balance, setBalance] = useState(""); const [effectiveAt, setEffectiveAt] = useState(localDateTimeInput());
+  const [balance, setBalance] = useState("0.00"); const [effectiveAt, setEffectiveAt] = useState(localDateTimeInput());
   const [error, setError] = useState(""); const [saving, setSaving] = useState(false);
-  useEffect(() => { if (open) { setName("TNG Card"); setBalance(""); setEffectiveAt(localDateTimeInput()); setError(""); } }, [open]);
+  useEffect(() => { if (open) { setName("TNG Card"); setBalance("0.00"); setEffectiveAt(localDateTimeInput()); setError(""); } }, [open]);
   async function submit(event: FormEvent) {
     event.preventDefault(); const minor = parseMoney(balance);
     if (minor === null) return setError("Enter the actual card balance.");
@@ -431,9 +490,9 @@ export function TngSetupDialog({ open, onOpenChange, snapshot, onSubmit }: {
 export function TngCheckpointDialog({ open, onOpenChange, currency, checkpoint, onSubmit }: {
   open: boolean; onOpenChange: (value: boolean) => void; currency: string; checkpoint?: TngCheckpoint | null; onSubmit: AsyncSubmit<TngCheckpointInput>;
 }) {
-  const [balance, setBalance] = useState(""); const [effectiveAt, setEffectiveAt] = useState(localDateTimeInput());
+  const [balance, setBalance] = useState("0.00"); const [effectiveAt, setEffectiveAt] = useState(localDateTimeInput());
   const [error, setError] = useState(""); const [saving, setSaving] = useState(false);
-  useEffect(() => { if (open) { setBalance(checkpoint ? moneyInput(checkpoint.reportedBalance) : ""); setEffectiveAt(checkpoint?.effectiveAt.slice(0, 16) || localDateTimeInput()); setError(""); } }, [open, checkpoint]);
+  useEffect(() => { if (open) { setBalance(checkpoint ? moneyInput(checkpoint.reportedBalance) : "0.00"); setEffectiveAt(checkpoint?.effectiveAt.slice(0, 16) || localDateTimeInput()); setError(""); } }, [open, checkpoint]);
   async function submit(event: FormEvent) {
     event.preventDefault(); const minor = parseMoney(balance); if (minor === null) return setError("Enter the actual card balance."); if (!effectiveAt) return setError("Choose when you checked it.");
     setSaving(true); setError(""); try { await onSubmit({ reportedBalance: minor, effectiveAt: normalizeLocalDateTime(effectiveAt) }); onOpenChange(false); }
@@ -442,4 +501,5 @@ export function TngCheckpointDialog({ open, onOpenChange, currency, checkpoint, 
   return <Dialog open={open} onOpenChange={(value) => !saving && onOpenChange(value)} title={checkpoint ? "Correct balance update" : "Update TNG balance"} description="Qian compares this checkpoint with recorded movements since the previous report." error={error} footer={<><Button variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="tng-checkpoint-form" disabled={saving}>{saving ? "Calculating…" : "Save balance"}</Button></>}>
     <form id="tng-checkpoint-form" className="form-stack" onSubmit={submit}><div className="form-grid"><Field label={`Actual remaining balance (${currency})`} htmlFor="tng-balance"><MoneyInput id="tng-balance" value={balance} onValueChange={setBalance} onRejectedPaste={setError} autoFocus /></Field><Field label="Checked at" htmlFor="tng-balance-time"><Input id="tng-balance-time" type="datetime-local" value={effectiveAt} onChange={(e) => setEffectiveAt(e.target.value)} /></Field></div></form>
   </Dialog>;
+
 }

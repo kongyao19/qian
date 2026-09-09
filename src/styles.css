@@ -242,7 +242,8 @@
   .transaction-filters { @apply p-5; }
   .filter-grid { @apply grid grid-cols-3 gap-3.5; }
   .filter-grid label { @apply flex flex-col gap-1.5 text-[10px] font-bold uppercase tracking-[.08em] text-muted; }
-  .search-filter { @apply col-span-2; }
+  .search-filter { grid-column: auto; }
+  .filter-grid:has(> label:nth-child(5):last-child) .search-filter { grid-column: span 2; }
   .filter-summary { @apply mt-4 flex items-center justify-between border-t border-line/80 pt-3.5 text-xs text-muted; }
   .transaction-totals { @apply grid grid-cols-1 gap-3; }
   .transaction-totals.three { @apply grid-cols-3; }
@@ -323,6 +324,8 @@
   .mini-type { @apply text-[9px] font-black uppercase tracking-[.14em]; }
   .account-name { @apply mt-5 truncate text-sm font-bold; }
   .account-balance { @apply mt-1 truncate text-2xl font-black tracking-tight; }
+  .currency-summary-list { @apply mt-3 flex flex-col gap-2; }
+  .currency-summary-row { @apply grid grid-cols-[minmax(110px,auto)_minmax(0,1fr)] items-baseline gap-x-5; }
   .opening { @apply mt-auto pt-3 text-[10px] text-muted; }
   .back-link { @apply -mb-2 flex items-center gap-1.5 text-xs font-bold text-muted hover:text-gold-700; }
   .account-hero { @apply flex items-end justify-between gap-6 rounded-2xl border border-gold-700 bg-gold-700 p-6 text-white shadow-md; }
@@ -337,6 +340,8 @@
   .detail-metrics .card { @apply flex flex-col gap-1 p-4; }
   .detail-metrics span { @apply text-[10px] font-bold uppercase tracking-[.08em] text-muted; }
   .detail-metrics strong { @apply text-base font-extrabold; }
+  .currency-balance-filter { @apply cursor-pointer text-left transition-colors hover:border-gold-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500; }
+  .currency-balance-filter.active { border-color: #b98b22; background: #fff0c4; box-shadow: inset 0 0 0 1px #b98b22; }
   .settings-width { @apply max-w-[1020px]; }
   .settings-card { @apply grid grid-cols-[44px_minmax(0,1fr)_260px] items-center gap-4 p-5; }
   .settings-icon, .backup-icon { @apply grid h-11 w-11 place-items-center rounded-2xl bg-gold-50 text-gold-700; }
@@ -381,6 +386,13 @@
   .color-picker button.selected { @apply ring-2 ring-ink; }
   .account-color-preview { @apply mt-3 flex items-center justify-between rounded-xl px-4 py-3 text-sm font-bold text-white shadow-sm; }
   .form-stack { @apply space-y-4; }
+  .account-currency-section { @apply space-y-3 rounded-2xl border border-line p-4; }
+  .account-currency-extra { @apply bg-[#fff8e9]; }
+  .account-currency-fields { @apply grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_32px] items-start gap-3; }
+  .account-currency-fields > .category-icon-action { margin-top: 30px; }
+  .account-currency-heading { @apply flex items-center justify-between gap-2; }
+  .account-currency-heading strong { @apply text-sm font-extrabold; }
+  .account-currency-heading span { @apply text-xs text-muted; }
   .form-grid { @apply grid grid-cols-2 gap-3; }
   .form-error { @apply rounded-xl border border-[#e7b6a9] bg-[#fff0eb] px-3 py-2.5 text-xs font-semibold text-[#b23c38]; }
   .collection-editor { @apply rounded-2xl border border-line bg-[#fff8e9] p-3; }
@@ -395,6 +407,8 @@
   .collection-check input { @apply h-4 w-4 accent-gold-600; }
   .collection-remove { @apply grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-[#fff0eb] hover:text-[#b23c38] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400; }
   .collection-received { @apply mt-2 grid grid-cols-[auto_minmax(0,1fr)_140px] items-center gap-2 border-t border-line pt-2; }
+  .collection-received:has(select + select) { grid-template-columns: auto minmax(0, 1fr) 88px 140px; }
+  .collection-received > .field { min-width: 0; }
   .collection-received > span { @apply text-[9px] font-bold uppercase tracking-[.06em] text-muted; }
   .collection-received .field { @apply h-9 text-xs; }
   .collection-detail { @apply mt-5 rounded-xl border border-line bg-[#fff8e9] p-3; }
@@ -579,7 +593,8 @@
   .collection-remove { grid-column: 3; grid-row: 1; }
   .collection-received { grid-template-columns: 1fr; }
   .filter-grid, .category-groups { grid-template-columns: 1fr; }
-  .search-filter { grid-column: auto; }
+  .filter-grid .search-filter,
+  .filter-grid:has(> label:nth-child(5):last-child) .search-filter { grid-column: auto; }
   .transaction-totals.three { grid-template-columns: 1fr; }
   .category-create { grid-template-columns: 1fr; }
   .tng-balance-grid, .tng-columns { grid-template-columns: 1fr; }

@@ -8,7 +8,7 @@ import type {
   Valuation, ValuationInput,
 } from "./types";
 import { DEFAULT_EXPENSE_CATEGORIES, FAMILY_USAGE_CATEGORY } from "./types";
-import { defaultCurrencies, toMyr } from "./currency";
+import { accountCurrencies, accountCurrency, defaultCurrencies, toMyr } from "./currency";
 import {
   validateAccount, validateBackup, validateCategory, validateCurrency, validateExpenseCollections, validateTngCheckpoint, validateTransaction, validateValuation,
 } from "./validation";
@@ -68,18 +68,21 @@ abstract class SnapshotStore implements DataStore {
   protected async commit(snapshot: Snapshot) {
     addMissingCategories(snapshot);
     const reconciled = reconcileTng(snapshot);
-    validateBackup({ format: "qian-backup", version: 7, exportedAt: new Date().toISOString(), data: reconciled });
+    validateBackup({ format: "qian-backup", version: 8, exportedAt: new Date().toISOString(), data: reconciled });
     await this.saveSnapshot(reconciled);
   }
 
   async createAccount(input: AccountInput) {
     validateAccount(input);
     const snapshot = await this.loadSnapshot();
-    const currencyCode = input.currencyCode ?? "MYR"; const currentRate = currencyCode === "MYR" ? 100 : input.currentRate ?? null;
-    const currency = snapshot.currencies.find((item) => item.code === currencyCode && !item.archived);
-    if (!currency) throw new Error("Choose an available currency.");
+    const currencyCode = input.currencyCode ?? input.currencyBalances?.[0]?.currencyCode ?? "MYR"; const currentRate = currencyCode === "MYR" ? 100 : input.currentRate ?? input.currencyBalances?.[0]?.currentRate ?? null;
+    const requested = input.currencyBalances || [{ currencyCode, openingBalance: input.openingBalance, currentRate: currentRate!, rateUpdatedAt: "" }];
+    if (input.type === "investment" && requested.length !== 1) throw new Error("Investment accounts support only one currency.");
+    if (requested.some((holding) => !snapshot.currencies.some((item) => item.code === holding.currencyCode && !item.archived))) throw new Error("Choose only available currencies.");
     const now = new Date().toISOString();
-    const account: Account = { ...input, currencyCode, currentRate, rateUpdatedAt: now, deletedAt: null, name: input.name.trim(), id: newId("acc"), createdAt: now, updatedAt: now };
+    const currencyBalances = requested.map((item) => ({ ...item, currentRate: item.currencyCode === "MYR" ? 100 : item.currentRate, rateUpdatedAt: now }));
+    const primary = currencyBalances[0];
+    const account: Account = { ...input, openingBalance: primary.openingBalance, currencyCode: primary.currencyCode, currentRate: primary.currentRate, currencyBalances, rateUpdatedAt: now, deletedAt: null, name: input.name.trim(), id: newId("acc"), createdAt: now, updatedAt: now };
     snapshot.accounts.push(account); await this.commit(snapshot); return account;
   }
 
@@ -88,15 +91,22 @@ abstract class SnapshotStore implements DataStore {
     const snapshot = await this.loadSnapshot();
     const index = snapshot.accounts.findIndex((item) => item.id === id);
     if (index < 0 || snapshot.accounts[index].deletedAt) throw new Error("Account not found.");
-    const current = snapshot.accounts[index]; const currencyCode = input.currencyCode ?? current.currencyCode; const currentRate = currencyCode === "MYR" ? 100 : input.currentRate ?? current.currentRate;
-    const hasHistory = current.openingBalance !== 0 || snapshot.transactions.some((item) => item.accountId === id || item.destinationAccountId === id);
-    if (currencyCode !== current.currencyCode && hasHistory) throw new Error("Create a new account in the correct currency instead; currency cannot change after a balance or transaction history exists.");
-    if (!snapshot.currencies.some((item) => item.code === currencyCode)) throw new Error("Choose a valid currency.");
+    const current = snapshot.accounts[index]; const now = new Date().toISOString();
+    const requested = input.currencyBalances || accountCurrencies(current);
+    if (input.type === "investment" && requested.length !== 1) throw new Error("Investment accounts support only one currency.");
+    if (requested.some((holding) => !snapshot.currencies.some((item) => item.code === holding.currencyCode))) throw new Error("Choose only valid currencies.");
+    const usedCodes = new Set(snapshot.transactions.flatMap((item) => item.accountId === id ? [item.currencyCode] : item.destinationAccountId === id ? [item.destinationCurrencyCode || item.currencyCode] : []));
+    accountCurrencies(current).filter((item) => item.openingBalance !== 0).forEach((item) => usedCodes.add(item.currencyCode));
+    snapshot.expenseCollections.filter((item) => item.receivingAccountId === id && item.receivedCurrencyCode).forEach((item) => usedCodes.add(item.receivedCurrencyCode!));
+    if ([...usedCodes].some((code) => !requested.some((item) => item.currencyCode === code))) throw new Error("A currency with transaction history cannot be removed from this account.");
     if (snapshot.tngCards.some((card) => card.accountId === id)) {
       if (input.type !== "liquid") throw new Error("A TNG card must remain Liquid cash.");
       if (input.openingBalance !== snapshot.accounts[index].openingBalance) throw new Error("Correct a TNG balance through its reported-balance checkpoints.");
     }
-    const account = { ...snapshot.accounts[index], ...input, currencyCode, currentRate, rateUpdatedAt: currentRate !== current.currentRate ? new Date().toISOString() : current.rateUpdatedAt, name: input.name.trim(), updatedAt: new Date().toISOString() };
+    const oldByCode = new Map(accountCurrencies(current).map((item) => [item.currencyCode, item]));
+    const currencyBalances = requested.map((item) => ({ ...item, currentRate: item.currencyCode === "MYR" ? 100 : item.currentRate, rateUpdatedAt: oldByCode.get(item.currencyCode)?.currentRate === item.currentRate ? oldByCode.get(item.currencyCode)!.rateUpdatedAt : now }));
+    const primary = currencyBalances[0];
+    const account = { ...snapshot.accounts[index], ...input, openingBalance: primary.openingBalance, currencyCode: primary.currencyCode, currentRate: primary.currentRate, currencyBalances, rateUpdatedAt: primary.rateUpdatedAt, name: input.name.trim(), updatedAt: now };
     snapshot.accounts[index] = account; await this.commit(snapshot); return account;
   }
 
@@ -122,7 +132,8 @@ abstract class SnapshotStore implements DataStore {
     const current = snapshot.accounts[index];
     if (current.currencyCode === "MYR") throw new Error("MYR always uses a 1.00 rate.");
     if (!Number.isSafeInteger(rate) || rate <= 0) throw new Error("Enter a positive conversion rate.");
-    snapshot.accounts[index] = { ...current, currentRate: rate, rateUpdatedAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    const now = new Date().toISOString();
+    snapshot.accounts[index] = { ...current, currentRate: rate, rateUpdatedAt: now, currencyBalances: accountCurrencies(current).map((item) => item.currencyCode === current.currencyCode ? { ...item, currentRate: rate, rateUpdatedAt: now } : item), updatedAt: now };
     await this.commit(snapshot); return snapshot.accounts[index];
   }
 
@@ -145,7 +156,7 @@ abstract class SnapshotStore implements DataStore {
     const snapshot = await this.loadSnapshot(); const currency = snapshot.currencies.find((item) => item.code === code);
     if (!currency) throw new Error("Currency not found.");
     if (code === "MYR") throw new Error("MYR is the protected reporting currency.");
-    if (snapshot.accounts.some((item) => item.currencyCode === code)) throw new Error("This currency is used by an account. Archive it instead.");
+    if (snapshot.accounts.some((item) => accountCurrencies(item).some((holding) => holding.currencyCode === code))) throw new Error("This currency is used by an account. Archive it instead.");
     snapshot.currencies = snapshot.currencies.filter((item) => item.code !== code); await this.commit(snapshot);
   }
 
@@ -208,7 +219,7 @@ abstract class SnapshotStore implements DataStore {
     if (input.kind !== "transfer") return;
     const source = snapshot.accounts.find((item) => item.id === input.accountId);
     const destination = snapshot.accounts.find((item) => item.id === input.destinationAccountId);
-    if (source && destination && source.currencyCode !== destination.currencyCode) {
+    if (source && destination && input.currencyCode !== input.destinationCurrencyCode) {
       throw new Error("Transfers require two accounts with the same currency.");
     }
   }
@@ -219,9 +230,7 @@ abstract class SnapshotStore implements DataStore {
     for (const row of input.collections || []) {
       if (!row.collected) continue;
       const receiving = snapshot.accounts.find((item) => item.id === row.receivingAccountId);
-      if (source && receiving && source.currencyCode !== receiving.currencyCode) {
-        throw new Error("Collections must be received into an account with the same currency.");
-      }
+      if (receiving && !accountCurrency(receiving, row.receivedCurrencyCode || input.currencyCode || source?.currencyCode || "MYR")) throw new Error("Choose a currency available on the receiving account.");
     }
   }
 
@@ -232,20 +241,24 @@ abstract class SnapshotStore implements DataStore {
     const now = new Date().toISOString();
     const source = snapshot.accounts.find((item) => item.id === input.accountId)!;
     const destination = snapshot.accounts.find((item) => item.id === input.destinationAccountId);
-    const rate = source.currencyCode === "MYR" ? 100 : input.rate ?? source.currentRate;
+    const currencyCode = input.currencyCode || source.currencyCode; const sourceHolding = accountCurrency(source, currencyCode);
+    if (!sourceHolding) throw new Error("Choose a currency available on the selected account.");
+    const destinationCurrencyCode = input.kind === "transfer" ? input.destinationCurrencyCode || currencyCode : null;
+    if (destination && !accountCurrency(destination, destinationCurrencyCode!)) throw new Error("Choose a currency available on the destination account.");
+    const rate = currencyCode === "MYR" ? 100 : input.rate ?? sourceHolding.currentRate;
     const myrAmount = toMyr(input.amount, rate);
     const destinationAmount = input.kind === "transfer" ? input.destinationAmount ?? input.amount : null;
-    const destinationMyrAmount = destinationAmount === null ? null : toMyr(destinationAmount, destination?.currencyCode === "MYR" ? 100 : destination?.currentRate ?? null);
+    const destinationMyrAmount = destinationAmount === null ? null : toMyr(destinationAmount, accountCurrency(destination!, destinationCurrencyCode!)?.currentRate ?? null);
     if (myrAmount === null || (input.kind === "transfer" && destinationMyrAmount === null)) throw new Error("A valid conversion rate is required.");
     const { collections = [], ...transactionInput } = input;
     const transaction: FinanceTransaction = {
-      ...transactionInput, rate, myrAmount, destinationAmount, destinationMyrAmount, destinationAccountId: input.kind === "transfer" ? input.destinationAccountId : null,
+      ...transactionInput, currencyCode, destinationCurrencyCode, rate, myrAmount, destinationAmount, destinationMyrAmount, destinationAccountId: input.kind === "transfer" ? input.destinationAccountId : null,
       category: input.kind === "transfer" ? null : input.category?.trim() || null,
       description: input.description?.trim() || null, systemManaged: false, tngCheckpointId: null,
       intervalStart: null, intervalEnd: null, id: newId("txn"), createdAt: now, updatedAt: now,
     };
     snapshot.transactions.push(transaction);
-    snapshot.expenseCollections.push(...collections.map((row) => { const receiving = snapshot.accounts.find((item) => item.id === row.receivingAccountId); const receivedAmount = row.collected ? (receiving?.currencyCode === source.currencyCode ? row.amount : row.receivedAmount ?? null) : null; return { id: newId("col"), transactionId: transaction.id, personName: row.personName.trim(), amount: row.amount, receivedAmount, receivedMyrAmount: receivedAmount === null ? null : toMyr(receivedAmount, receiving?.currencyCode === "MYR" ? 100 : receiving?.currentRate ?? null), collected: row.collected, receivingAccountId: row.collected ? row.receivingAccountId : null, collectedDate: row.collected ? row.collectedDate : null, createdAt: now, updatedAt: now }; }));
+    snapshot.expenseCollections.push(...collections.map((row) => { const receiving = snapshot.accounts.find((item) => item.id === row.receivingAccountId); const receivedCurrencyCode = row.collected ? row.receivedCurrencyCode || currencyCode : null; const receivedAmount = row.collected ? row.receivedAmount ?? row.amount : null; return { id: newId("col"), transactionId: transaction.id, personName: row.personName.trim(), amount: row.amount, receivedAmount, receivedCurrencyCode, receivedMyrAmount: receivedAmount === null ? null : toMyr(receivedAmount, accountCurrency(receiving!, receivedCurrencyCode!)?.currentRate ?? null), collected: row.collected, receivingAccountId: row.collected ? row.receivingAccountId : null, collectedDate: row.collected ? row.collectedDate : null, createdAt: now, updatedAt: now }; }));
     snapshot.settings.lastAccountId = input.accountId;
     await this.commit(snapshot); return transaction;
   }
@@ -263,13 +276,17 @@ abstract class SnapshotStore implements DataStore {
     const { collections: _collections, ...transactionInput } = input;
     const source = snapshot.accounts.find((item) => item.id === input.accountId)!;
     const destination = snapshot.accounts.find((item) => item.id === input.destinationAccountId);
-    const rate = source.currencyCode === "MYR" ? 100 : input.rate ?? source.currentRate;
+    const currencyCode = input.currencyCode || source.currencyCode; const sourceHolding = accountCurrency(source, currencyCode);
+    if (!sourceHolding) throw new Error("Choose a currency available on the selected account.");
+    const destinationCurrencyCode = input.kind === "transfer" ? input.destinationCurrencyCode || currencyCode : null;
+    if (destination && !accountCurrency(destination, destinationCurrencyCode!)) throw new Error("Choose a currency available on the destination account.");
+    const rate = currencyCode === "MYR" ? 100 : input.rate ?? sourceHolding.currentRate;
     const myrAmount = toMyr(input.amount, rate);
     const destinationAmount = input.kind === "transfer" ? input.destinationAmount ?? input.amount : null;
-    const destinationMyrAmount = destinationAmount === null ? null : toMyr(destinationAmount, destination?.currencyCode === "MYR" ? 100 : destination?.currentRate ?? null);
+    const destinationMyrAmount = destinationAmount === null ? null : toMyr(destinationAmount, accountCurrency(destination!, destinationCurrencyCode!)?.currentRate ?? null);
     if (myrAmount === null || (input.kind === "transfer" && destinationMyrAmount === null)) throw new Error("A valid conversion rate is required.");
     const transaction: FinanceTransaction = {
-      ...snapshot.transactions[index], ...transactionInput, rate, myrAmount, destinationAmount, destinationMyrAmount,
+      ...snapshot.transactions[index], ...transactionInput, currencyCode, destinationCurrencyCode, rate, myrAmount, destinationAmount, destinationMyrAmount,
       destinationAccountId: input.kind === "transfer" ? input.destinationAccountId : null,
       category: input.kind === "transfer" ? null : input.category?.trim() || null,
       description: input.description?.trim() || null, systemManaged: false, tngCheckpointId: null,
@@ -277,7 +294,7 @@ abstract class SnapshotStore implements DataStore {
     };
     const now = new Date().toISOString();
     snapshot.transactions[index] = transaction;
-    snapshot.expenseCollections = [...snapshot.expenseCollections.filter((item) => item.transactionId !== id), ...rows.map((row) => { const existing = existingRows.find((item) => item.id === row.id); const receiving = snapshot.accounts.find((item) => item.id === row.receivingAccountId); const receivedAmount = row.collected ? (receiving?.currencyCode === source.currencyCode ? row.amount : row.receivedAmount ?? null) : null; return { id: existing?.id || newId("col"), transactionId: id, personName: row.personName.trim(), amount: row.amount, receivedAmount, receivedMyrAmount: receivedAmount === null ? null : toMyr(receivedAmount, receiving?.currencyCode === "MYR" ? 100 : receiving?.currentRate ?? null), collected: row.collected, receivingAccountId: row.collected ? row.receivingAccountId : null, collectedDate: row.collected ? row.collectedDate : null, createdAt: existing?.createdAt || now, updatedAt: now }; })];
+    snapshot.expenseCollections = [...snapshot.expenseCollections.filter((item) => item.transactionId !== id), ...rows.map((row) => { const existing = existingRows.find((item) => item.id === row.id); const receiving = snapshot.accounts.find((item) => item.id === row.receivingAccountId); const receivedCurrencyCode = row.collected ? row.receivedCurrencyCode || currencyCode : null; const receivedAmount = row.collected ? row.receivedAmount ?? row.amount : null; return { id: existing?.id || newId("col"), transactionId: id, personName: row.personName.trim(), amount: row.amount, receivedAmount, receivedCurrencyCode, receivedMyrAmount: receivedAmount === null ? null : toMyr(receivedAmount, accountCurrency(receiving!, receivedCurrencyCode!)?.currentRate ?? null), collected: row.collected, receivingAccountId: row.collected ? row.receivingAccountId : null, collectedDate: row.collected ? row.collectedDate : null, createdAt: existing?.createdAt || now, updatedAt: now }; })];
     snapshot.settings.lastAccountId = input.accountId;
     await this.commit(snapshot); return transaction;
   }
@@ -318,7 +335,7 @@ abstract class SnapshotStore implements DataStore {
     const now = new Date().toISOString();
     const account: Account = {
       id: newId("acc"), name: cardName, type: "liquid", openingBalance: input.baseline.reportedBalance,
-      color: "#0f766e", currencyCode: "MYR", currentRate: 100, rateUpdatedAt: now, deletedAt: null, createdAt: now, updatedAt: now,
+      color: "#0f766e", currencyCode: "MYR", currentRate: 100, rateUpdatedAt: now, currencyBalances: [{ currencyCode: "MYR", openingBalance: input.baseline.reportedBalance, currentRate: 100, rateUpdatedAt: now }], deletedAt: null, createdAt: now, updatedAt: now,
     };
     snapshot.accounts.push(account);
     const cardId = newId("tng");
@@ -384,7 +401,7 @@ export class BrowserStore extends SnapshotStore {
   protected async loadSnapshot() { await requireUnlocked(); return clone(this.snapshot); }
   protected async saveSnapshot(snapshot: Snapshot) { await requireUnlocked(); this.snapshot = clone(snapshot); this.persist(); }
   private persist() {
-    const backup: QianBackup = { format: "qian-backup", version: 7, exportedAt: new Date().toISOString(), data: this.snapshot };
+    const backup: QianBackup = { format: "qian-backup", version: 8, exportedAt: new Date().toISOString(), data: this.snapshot };
     localStorage.setItem(this.key, JSON.stringify(backup));
     localStorage.removeItem(this.legacyKey);
   }
@@ -422,8 +439,10 @@ class SqliteStore extends SnapshotStore {
     if (!accountColumns.some((item) => item.name === "current_rate")) await this.database.execute("ALTER TABLE accounts ADD COLUMN current_rate INTEGER DEFAULT 100");
     if (!accountColumns.some((item) => item.name === "rate_updated_at")) await this.database.execute("ALTER TABLE accounts ADD COLUMN rate_updated_at TEXT");
     if (!accountColumns.some((item) => item.name === "deleted_at")) await this.database.execute("ALTER TABLE accounts ADD COLUMN deleted_at TEXT");
+    if (!accountColumns.some((item) => item.name === "currency_balances")) await this.database.execute("ALTER TABLE accounts ADD COLUMN currency_balances TEXT");
     await this.database.execute("UPDATE accounts SET currency_code='MYR',current_rate=100 WHERE currency_code IS NULL OR currency_code='MYR'");
     await this.database.execute("UPDATE accounts SET rate_updated_at=updated_at WHERE rate_updated_at IS NULL");
+    await this.database.execute("UPDATE accounts SET currency_balances=json_array(json_object('currencyCode',currency_code,'openingBalance',opening_balance,'currentRate',current_rate,'rateUpdatedAt',rate_updated_at)) WHERE currency_balances IS NULL");
     await this.database.execute("UPDATE accounts SET type = 'investment' WHERE type = 'other'");
     await this.database.execute(`CREATE TABLE IF NOT EXISTS transactions (
       id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('expense','income','transfer')), amount INTEGER NOT NULL CHECK(amount > 0),
@@ -443,10 +462,14 @@ class SqliteStore extends SnapshotStore {
       ["myr_amount", "ALTER TABLE transactions ADD COLUMN myr_amount INTEGER"],
       ["destination_amount", "ALTER TABLE transactions ADD COLUMN destination_amount INTEGER"],
       ["destination_myr_amount", "ALTER TABLE transactions ADD COLUMN destination_myr_amount INTEGER"],
+      ["currency_code", "ALTER TABLE transactions ADD COLUMN currency_code TEXT"],
+      ["destination_currency_code", "ALTER TABLE transactions ADD COLUMN destination_currency_code TEXT"],
     ] as const) if (!names.has(name)) await this.database.execute(sql);
     await this.database.execute("UPDATE transactions SET rate=100 WHERE rate IS NULL");
     await this.database.execute("UPDATE transactions SET myr_amount=amount WHERE myr_amount IS NULL");
     await this.database.execute("UPDATE transactions SET destination_amount=amount,destination_myr_amount=amount WHERE kind='transfer' AND destination_amount IS NULL");
+    await this.database.execute("UPDATE transactions SET currency_code=(SELECT currency_code FROM accounts WHERE accounts.id=transactions.account_id) WHERE currency_code IS NULL");
+    await this.database.execute("UPDATE transactions SET destination_currency_code=(SELECT currency_code FROM accounts WHERE accounts.id=transactions.destination_account_id) WHERE kind='transfer' AND destination_currency_code IS NULL");
     await this.database.execute(`CREATE TABLE IF NOT EXISTS valuations (
       id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), value INTEGER NOT NULL CHECK(value >= 0),
       date TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL)`);
@@ -460,7 +483,9 @@ class SqliteStore extends SnapshotStore {
     const collectionColumns = await this.database.select<Array<{ name: string }>>("PRAGMA table_info(expense_collections)");
     if (!collectionColumns.some((item) => item.name === "received_amount")) await this.database.execute("ALTER TABLE expense_collections ADD COLUMN received_amount INTEGER");
     if (!collectionColumns.some((item) => item.name === "received_myr_amount")) await this.database.execute("ALTER TABLE expense_collections ADD COLUMN received_myr_amount INTEGER");
+    if (!collectionColumns.some((item) => item.name === "received_currency_code")) await this.database.execute("ALTER TABLE expense_collections ADD COLUMN received_currency_code TEXT");
     await this.database.execute("UPDATE expense_collections SET received_amount=amount,received_myr_amount=amount WHERE collected=1 AND received_amount IS NULL");
+    await this.database.execute("UPDATE expense_collections SET received_currency_code=(SELECT currency_code FROM accounts WHERE accounts.id=expense_collections.receiving_account_id) WHERE collected=1 AND received_currency_code IS NULL");
     await this.database.execute(`CREATE TABLE IF NOT EXISTS tng_card (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1), account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id),
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
@@ -504,18 +529,18 @@ class SqliteStore extends SnapshotStore {
       DELETE FROM categories; DELETE FROM accounts; DELETE FROM currencies; DELETE FROM settings;
       INSERT INTO currencies(code,name,symbol,built_in,archived,created_at)
         SELECT json_extract(value,'$.code'),json_extract(value,'$.name'),json_extract(value,'$.symbol'),CAST(json_extract(value,'$.builtIn') AS INTEGER),CAST(json_extract(value,'$.archived') AS INTEGER),json_extract(value,'$.createdAt') FROM json_each(NEW.payload,'$.data.currencies');
-      INSERT INTO accounts(id,name,type,opening_balance,color,currency_code,current_rate,rate_updated_at,deleted_at,created_at,updated_at)
-        SELECT json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.type'),CAST(json_extract(value,'$.openingBalance') AS INTEGER),json_extract(value,'$.color'),json_extract(value,'$.currencyCode'),CAST(json_extract(value,'$.currentRate') AS INTEGER),json_extract(value,'$.rateUpdatedAt'),json_extract(value,'$.deletedAt'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.accounts');
+      INSERT INTO accounts(id,name,type,opening_balance,color,currency_code,current_rate,rate_updated_at,currency_balances,deleted_at,created_at,updated_at)
+        SELECT json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.type'),CAST(json_extract(value,'$.openingBalance') AS INTEGER),json_extract(value,'$.color'),json_extract(value,'$.currencyCode'),CAST(json_extract(value,'$.currentRate') AS INTEGER),json_extract(value,'$.rateUpdatedAt'),json_extract(value,'$.currencyBalances'),json_extract(value,'$.deletedAt'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.accounts');
       INSERT INTO categories(id,name,kind,hidden,created_at)
         SELECT json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.kind'),CAST(json_extract(value,'$.hidden') AS INTEGER),json_extract(value,'$.createdAt') FROM json_each(NEW.payload,'$.data.categories');
       INSERT INTO tng_cards(id,account_id,created_at,updated_at)
         SELECT json_extract(value,'$.id'),json_extract(value,'$.accountId'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.tngCards');
       INSERT INTO tng_card_checkpoints(id,card_id,reported_balance,effective_at,created_at,updated_at)
         SELECT json_extract(value,'$.id'),json_extract(value,'$.cardId'),CAST(json_extract(value,'$.reportedBalance') AS INTEGER),json_extract(value,'$.effectiveAt'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.tngCheckpoints');
-      INSERT INTO transactions(id,kind,amount,rate,myr_amount,destination_amount,destination_myr_amount,account_id,destination_account_id,category,date,effective_at,description,system_managed,tng_checkpoint_id,interval_start,interval_end,created_at,updated_at)
-        SELECT json_extract(value,'$.id'),json_extract(value,'$.kind'),CAST(json_extract(value,'$.amount') AS INTEGER),CAST(json_extract(value,'$.rate') AS INTEGER),CAST(json_extract(value,'$.myrAmount') AS INTEGER),CAST(json_extract(value,'$.destinationAmount') AS INTEGER),CAST(json_extract(value,'$.destinationMyrAmount') AS INTEGER),json_extract(value,'$.accountId'),json_extract(value,'$.destinationAccountId'),json_extract(value,'$.category'),json_extract(value,'$.date'),json_extract(value,'$.effectiveAt'),json_extract(value,'$.description'),CAST(json_extract(value,'$.systemManaged') AS INTEGER),json_extract(value,'$.tngCheckpointId'),json_extract(value,'$.intervalStart'),json_extract(value,'$.intervalEnd'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.transactions');
-      INSERT INTO expense_collections(id,transaction_id,person_name,amount,received_amount,received_myr_amount,collected,receiving_account_id,collected_date,created_at,updated_at)
-        SELECT json_extract(value,'$.id'),json_extract(value,'$.transactionId'),json_extract(value,'$.personName'),CAST(json_extract(value,'$.amount') AS INTEGER),CAST(json_extract(value,'$.receivedAmount') AS INTEGER),CAST(json_extract(value,'$.receivedMyrAmount') AS INTEGER),CAST(json_extract(value,'$.collected') AS INTEGER),json_extract(value,'$.receivingAccountId'),json_extract(value,'$.collectedDate'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.expenseCollections');
+      INSERT INTO transactions(id,kind,amount,rate,myr_amount,destination_amount,destination_myr_amount,currency_code,destination_currency_code,account_id,destination_account_id,category,date,effective_at,description,system_managed,tng_checkpoint_id,interval_start,interval_end,created_at,updated_at)
+        SELECT json_extract(value,'$.id'),json_extract(value,'$.kind'),CAST(json_extract(value,'$.amount') AS INTEGER),CAST(json_extract(value,'$.rate') AS INTEGER),CAST(json_extract(value,'$.myrAmount') AS INTEGER),CAST(json_extract(value,'$.destinationAmount') AS INTEGER),CAST(json_extract(value,'$.destinationMyrAmount') AS INTEGER),json_extract(value,'$.currencyCode'),json_extract(value,'$.destinationCurrencyCode'),json_extract(value,'$.accountId'),json_extract(value,'$.destinationAccountId'),json_extract(value,'$.category'),json_extract(value,'$.date'),json_extract(value,'$.effectiveAt'),json_extract(value,'$.description'),CAST(json_extract(value,'$.systemManaged') AS INTEGER),json_extract(value,'$.tngCheckpointId'),json_extract(value,'$.intervalStart'),json_extract(value,'$.intervalEnd'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.transactions');
+      INSERT INTO expense_collections(id,transaction_id,person_name,amount,received_amount,received_myr_amount,received_currency_code,collected,receiving_account_id,collected_date,created_at,updated_at)
+        SELECT json_extract(value,'$.id'),json_extract(value,'$.transactionId'),json_extract(value,'$.personName'),CAST(json_extract(value,'$.amount') AS INTEGER),CAST(json_extract(value,'$.receivedAmount') AS INTEGER),CAST(json_extract(value,'$.receivedMyrAmount') AS INTEGER),json_extract(value,'$.receivedCurrencyCode'),CAST(json_extract(value,'$.collected') AS INTEGER),json_extract(value,'$.receivingAccountId'),json_extract(value,'$.collectedDate'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.expenseCollections');
       INSERT INTO valuations(id,account_id,value,date,note,created_at)
         SELECT json_extract(value,'$.id'),json_extract(value,'$.accountId'),CAST(json_extract(value,'$.value') AS INTEGER),json_extract(value,'$.date'),json_extract(value,'$.note'),json_extract(value,'$.createdAt') FROM json_each(NEW.payload,'$.data.valuations');
       INSERT INTO settings(key,value) VALUES ('currency',json_extract(NEW.payload,'$.data.settings.currency'));
@@ -528,9 +553,9 @@ class SqliteStore extends SnapshotStore {
     await requireUnlocked();
     const [rawCurrencies, accounts, rawTransactions, rawCollections, valuations, rawCategories, cards, tngCheckpoints, settingsRows] = await Promise.all([
       this.database.select<Array<Omit<CurrencyDefinition, "builtIn" | "archived"> & { builtIn: number; archived: number }>>("SELECT code,name,symbol,built_in AS builtIn,archived,created_at AS createdAt FROM currencies ORDER BY built_in DESC,code"),
-      this.database.select<Account[]>("SELECT id,name,type,opening_balance AS openingBalance,color,currency_code AS currencyCode,current_rate AS currentRate,rate_updated_at AS rateUpdatedAt,deleted_at AS deletedAt,created_at AS createdAt,updated_at AS updatedAt FROM accounts ORDER BY created_at"),
-      this.database.select<Array<Omit<FinanceTransaction, "systemManaged"> & { systemManaged: number }>>(`SELECT id,kind,amount,rate,myr_amount AS myrAmount,destination_amount AS destinationAmount,destination_myr_amount AS destinationMyrAmount,account_id AS accountId,destination_account_id AS destinationAccountId,category,date,effective_at AS effectiveAt,description,system_managed AS systemManaged,tng_checkpoint_id AS tngCheckpointId,interval_start AS intervalStart,interval_end AS intervalEnd,created_at AS createdAt,updated_at AS updatedAt FROM transactions ORDER BY date DESC,created_at DESC`),
-      this.database.select<Array<Omit<ExpenseCollection, "collected"> & { collected: number }>>(`SELECT id,transaction_id AS transactionId,person_name AS personName,amount,received_amount AS receivedAmount,received_myr_amount AS receivedMyrAmount,collected,receiving_account_id AS receivingAccountId,collected_date AS collectedDate,created_at AS createdAt,updated_at AS updatedAt FROM expense_collections ORDER BY created_at,id`),
+      this.database.select<Array<Omit<Account, "currencyBalances"> & { currencyBalances: string }>>("SELECT id,name,type,opening_balance AS openingBalance,color,currency_code AS currencyCode,current_rate AS currentRate,rate_updated_at AS rateUpdatedAt,currency_balances AS currencyBalances,deleted_at AS deletedAt,created_at AS createdAt,updated_at AS updatedAt FROM accounts ORDER BY created_at"),
+      this.database.select<Array<Omit<FinanceTransaction, "systemManaged"> & { systemManaged: number }>>(`SELECT id,kind,amount,rate,myr_amount AS myrAmount,destination_amount AS destinationAmount,destination_myr_amount AS destinationMyrAmount,currency_code AS currencyCode,destination_currency_code AS destinationCurrencyCode,account_id AS accountId,destination_account_id AS destinationAccountId,category,date,effective_at AS effectiveAt,description,system_managed AS systemManaged,tng_checkpoint_id AS tngCheckpointId,interval_start AS intervalStart,interval_end AS intervalEnd,created_at AS createdAt,updated_at AS updatedAt FROM transactions ORDER BY date DESC,created_at DESC`),
+      this.database.select<Array<Omit<ExpenseCollection, "collected"> & { collected: number }>>(`SELECT id,transaction_id AS transactionId,person_name AS personName,amount,received_amount AS receivedAmount,received_myr_amount AS receivedMyrAmount,received_currency_code AS receivedCurrencyCode,collected,receiving_account_id AS receivingAccountId,collected_date AS collectedDate,created_at AS createdAt,updated_at AS updatedAt FROM expense_collections ORDER BY created_at,id`),
       this.database.select<Valuation[]>("SELECT id,account_id AS accountId,value,date,note,created_at AS createdAt FROM valuations ORDER BY date DESC,created_at DESC"),
       this.database.select<Array<Omit<Category, "hidden"> & { hidden: number }>>("SELECT id,name,kind,hidden,created_at AS createdAt FROM categories ORDER BY name COLLATE NOCASE"),
       this.database.select<TngCard[]>("SELECT id,account_id AS accountId,created_at AS createdAt,updated_at AS updatedAt FROM tng_cards ORDER BY created_at,id"),
@@ -540,7 +565,7 @@ class SqliteStore extends SnapshotStore {
     const rows = Object.fromEntries(settingsRows.map((item) => [item.key, item.value]));
     return {
       currencies: rawCurrencies.map((item) => ({ ...item, builtIn: Boolean(item.builtIn), archived: Boolean(item.archived) })),
-      accounts,
+      accounts: accounts.map((item) => ({ ...item, currencyBalances: JSON.parse(item.currencyBalances) })),
       transactions: rawTransactions.map((item) => ({ ...item, systemManaged: Boolean(item.systemManaged) })),
       expenseCollections: rawCollections.map((item) => ({ ...item, collected: Boolean(item.collected) })),
       valuations,
@@ -552,7 +577,7 @@ class SqliteStore extends SnapshotStore {
 
   protected async saveSnapshot(snapshot: Snapshot) {
     await requireUnlocked();
-    const backup: QianBackup = { format: "qian-backup", version: 7, exportedAt: new Date().toISOString(), data: snapshot };
+    const backup: QianBackup = { format: "qian-backup", version: 8, exportedAt: new Date().toISOString(), data: snapshot };
     await this.database.execute("INSERT INTO restore_requests(payload) VALUES (?)", [JSON.stringify(backup)]);
   }
 }

@@ -49,9 +49,9 @@ equal(accountDialogType(null, "liquid"), "liquid", "general location defaults ne
 equal(transactionCategoryOnOpen(null), "", "new transaction starts without a category selection");
 
 const createdAt = "2026-01-01T00:00:00.000Z";
-const liquid = (id: string, openingBalance: number): Account => ({ id, name: id, type: "liquid", openingBalance, color: "#166534", currencyCode: "MYR", currentRate: 100, rateUpdatedAt: createdAt, createdAt, updatedAt: createdAt });
+const liquid = (id: string, openingBalance: number): Account => ({ id, name: id, type: "liquid", openingBalance, color: "#166534", currencyCode: "MYR", currentRate: 100, rateUpdatedAt: createdAt, currencyBalances: [{ currencyCode: "MYR", openingBalance, currentRate: 100, rateUpdatedAt: createdAt }], createdAt, updatedAt: createdAt });
 const transaction = (input: Partial<FinanceTransaction> & Pick<FinanceTransaction, "id" | "kind" | "amount" | "accountId" | "date">): FinanceTransaction => ({
-  rate: 100, myrAmount: input.amount, destinationAmount: input.kind === "transfer" ? input.amount : null, destinationMyrAmount: input.kind === "transfer" ? input.amount : null,
+  rate: 100, myrAmount: input.amount, destinationAmount: input.kind === "transfer" ? input.amount : null, destinationMyrAmount: input.kind === "transfer" ? input.amount : null, currencyCode: "MYR", destinationCurrencyCode: input.kind === "transfer" ? "MYR" : null,
   destinationAccountId: null, category: input.kind === "transfer" ? null : "Food", effectiveAt: null, description: null,
   systemManaged: false, tngCheckpointId: null, intervalStart: null, intervalEnd: null, createdAt, updatedAt: createdAt, ...input,
 });
