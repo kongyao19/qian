@@ -7,7 +7,9 @@ export function Button({ className, variant = "primary", size = "md", ...props }
   variant?: "primary" | "secondary" | "ghost" | "danger";
   size?: "sm" | "md" | "icon";
 }) {
-  return <button className={cn("button", `button-${variant}`, `button-${size}`, className)} {...props} />;
+  const variants = { primary: "button-primary", secondary: "button-secondary", ghost: "button-ghost", danger: "button-danger" };
+  const sizes = { md: "button-md", sm: "button-sm", icon: "button-icon" };
+  return <button className={cn("button", variants[variant], sizes[size], className)} {...props} />;
 }
 
 export function Card({ children, className, ...props }: React.HTMLAttributes<HTMLDivElement>) {

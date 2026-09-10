@@ -7,7 +7,7 @@ import type {
 import { DEFAULT_EXPENSE_CATEGORIES } from "../data/types";
 import { ACCOUNT_COLORS } from "../data/types";
 import { accountCurrencies, accountCurrency, toMyr } from "../data/currency";
-import { accountTextColor, errorMessage, localDateTimeInput, moneyInput, normalizeLocalDateTime, parseMoney, todayIso } from "../lib/utils";
+import { accountTextColor, errorMessage, moneyInput, parseMoney, todayIso } from "../lib/utils";
 import { Button, Dialog, Field, Input, MoneyInput, Segmented, Select, Textarea } from "./ui";
 
 type AsyncSubmit<T> = (input: T) => Promise<void>;
@@ -152,7 +152,7 @@ export function AccountDialog({ open, onOpenChange, currencies, account, default
   return <Dialog open={open} onOpenChange={(value) => !saving && onOpenChange(value)} title={account ? `Edit ${account.name}` : "Add an account"}
     description={tngManaged ? "Update this card’s name and color. Its ledger rules remain managed by TNG Card." : account ? "Update the account details without losing its history." : type === "investment" ? "Start with the amount you have already put into this investment." : "Start with the balance this account has today."}
     error={error}
-    footer={confirmDelete ? <><p className="mr-auto text-sm text-red-700">Remove this account? All transactions except transfers will be deleted.</p><Button type="button" variant="secondary" onClick={() => setConfirmDelete(false)} disabled={saving}>Keep it</Button><Button type="button" variant="danger" onClick={() => void remove()} disabled={saving}>{saving ? "Deleting…" : "Yes, remove"}</Button></> : <>{account && onDelete && <Button className="mr-auto" type="button" variant="ghost" onClick={() => setConfirmDelete(true)} disabled={saving}>Delete</Button>}<Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="account-form" disabled={saving}>{saving ? "Saving…" : account ? "Save changes" : "Add account"}</Button></>}>
+    footer={confirmDelete ? <><p className="mr-auto text-sm text-red-700">Remove this account? All transactions except transfers will be deleted.</p><Button type="button" variant="secondary" onClick={() => setConfirmDelete(false)} disabled={saving}>Keep it</Button><Button type="button" variant="danger" onClick={() => void remove()} disabled={saving}>{saving ? "Deleting…" : "Yes, remove"}</Button></> : <>{account && onDelete && <Button className="mr-auto" type="button" variant="danger" onClick={() => setConfirmDelete(true)} disabled={saving}>Delete</Button>}<Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="account-form" disabled={saving}>{saving ? "Saving…" : account ? "Save changes" : "Add account"}</Button></>}>
     <form id="account-form" onSubmit={submit} className="form-stack" autoComplete="off">
       <Field label="Account name" htmlFor="account-name"><Input ref={nameRef} id="account-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Daily wallet" maxLength={80} /></Field>
       <Field label="Account type" htmlFor="account-type" hint={tngManaged ? "TNG cards must remain Liquid cash for balance reconciliation." : undefined}><Select id="account-type" value={type} disabled={tngManaged} onChange={(e) => { const nextType = e.target.value as AccountType; if (nextType === "investment" && additionalCurrencies.length) { setError("Remove additional currencies before changing this account to an investment."); return; } setType(nextType); setNextCurrency(""); setError(""); }}><option value="liquid">Liquid cash</option><option value="investment">Investment</option></Select></Field>
@@ -177,7 +177,7 @@ export function AccountDialog({ open, onOpenChange, currencies, account, default
           <button type="button" className="category-icon-action category-icon-action-remove" aria-label={`Remove ${item.currencyCode}`} title={`Remove ${item.currencyCode}`} onClick={() => setAdditionalCurrencies((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}><Trash2 size={16} /></button>
         </div>
       </section>)}
-      {!tngManaged && type === "liquid" && <div className="form-grid"><Field label="Add another currency (optional)" htmlFor="additional-currency" hint="Click to view all currencies, or type to search."><CurrencyPicker id="additional-currency" currencies={currencies.filter((item) => item.code !== currencyCode && !additionalCurrencies.some((row) => row.currencyCode === item.code))} value={nextCurrency} disabled={false} onChange={setNextCurrency} onAddCurrency={() => openCurrencyDialog("additional")} /></Field><Button type="button" variant="secondary" disabled={!nextCurrency} onClick={() => { setAdditionalCurrencies((rows) => [...rows, { currencyCode: nextCurrency, opening: "0.00", rate: nextCurrency === "MYR" ? "1.00" : "0.00" }]); setNextCurrency(""); }}><Plus size={14} /> Add currency</Button></div>}
+      {!tngManaged && type === "liquid" && <Field label="Add another currency (optional)" htmlFor="additional-currency" hint="Click to view all currencies, or type to search."><div className="form-grid"><CurrencyPicker id="additional-currency" currencies={currencies.filter((item) => item.code !== currencyCode && !additionalCurrencies.some((row) => row.currencyCode === item.code))} value={nextCurrency} disabled={false} onChange={setNextCurrency} onAddCurrency={() => openCurrencyDialog("additional")} /><Button type="button" variant="secondary" disabled={!nextCurrency} onClick={() => { setAdditionalCurrencies((rows) => [...rows, { currencyCode: nextCurrency, opening: "0.00", rate: nextCurrency === "MYR" ? "1.00" : "0.00" }]); setNextCurrency(""); }}><Plus size={14} /> Add currency</Button></div></Field>}
       <Field label="Card color" htmlFor="account-color-preview">
         <div className="color-picker" role="radiogroup" aria-label="Account card color">{ACCOUNT_COLORS.map((option) => <button key={option} type="button" role="radio" aria-checked={color === option} aria-label={`Select ${option} account color`} className={color === option ? "selected" : ""} style={{ backgroundColor: option, color: accountTextColor(option) }} onClick={() => setColor(option)}>{color === option && <Check size={16} />}</button>)}</div>
         <div id="account-color-preview" className="account-color-preview" style={{ backgroundColor: color, color: accountTextColor(color) }}><span>{name.trim() || "Account preview"}</span><strong>{moneyInput(parseMoney(opening) || 0)}</strong></div>
@@ -247,7 +247,7 @@ type TransactionDialogProps = {
   initialKind?: TransactionKind; initialAccountId?: string; initialDestinationId?: string; fixedKind?: TransactionKind;
   fixedAccountId?: string; fixedDestinationId?: string; onSubmit: AsyncSubmit<TransactionInput>;
   onDelete?: () => Promise<void>; onCreateCategory: (name: string, kind: CategoryKind) => Promise<Category>;
-  mode?: "standard" | "investment"; tngTiming?: boolean;
+  mode?: "standard" | "investment"; tngCard?: boolean;
 };
 
 export function TransactionDialog(props: TransactionDialogProps) {
@@ -255,12 +255,11 @@ export function TransactionDialog(props: TransactionDialogProps) {
 }
 
 function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, initialKind = "expense", initialAccountId,
-  initialDestinationId, fixedKind, fixedAccountId, fixedDestinationId, onSubmit, onDelete, onCreateCategory, tngTiming = false }: TransactionDialogProps) {
+  initialDestinationId, fixedKind, fixedAccountId, fixedDestinationId, onSubmit, onDelete, onCreateCategory, tngCard = false }: TransactionDialogProps) {
   const [kind, setKind] = useState<TransactionKind>(initialKind); const [amount, setAmount] = useState("0.00");
   const [accountId, setAccountId] = useState(""); const [destinationId, setDestinationId] = useState("");
   const [currencyCode, setCurrencyCode] = useState("MYR");
   const [category, setCategory] = useState(""); const [date, setDate] = useState(todayIso());
-  const [effectiveAt, setEffectiveAt] = useState(localDateTimeInput());
   const [description, setDescription] = useState(""); const [error, setError] = useState("");
   const [collections, setCollections] = useState<CollectionDraft[]>([]);
   const [saving, setSaving] = useState(false); const [confirmDelete, setConfirmDelete] = useState(false);
@@ -284,7 +283,6 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
     const startingAccountId = transaction ? transaction.accountId : fixedAccountId || preferredAccount;
     setCurrencyCode(transaction?.currencyCode || accountCurrencies(snapshot.accounts.find((item) => item.id === startingAccountId) || availableAccounts[0]!).at(0)?.currencyCode || "MYR");
     setCategory(transactionCategoryOnOpen(transaction)); setDate(transaction?.date || todayIso());
-    setEffectiveAt(transaction?.effectiveAt?.slice(0, 16) || (transaction ? `${transaction.date}T12:00` : localDateTimeInput()));
     setDescription(transaction?.description || ""); setError(""); setConfirmDelete(false);
     setCollections(transaction ? snapshot.expenseCollections.filter((item) => item.transactionId === transaction.id).map((item) => ({ key: item.id, id: item.id, personName: item.personName, amount: moneyInput(item.amount), receivedAmount: item.receivedAmount ? moneyInput(item.receivedAmount) : "0.00", receivedCurrencyCode: item.receivedCurrencyCode, collected: item.collected, receivingAccountId: item.receivingAccountId, collectedDate: item.collectedDate })) : []);
     window.setTimeout(() => amountRef.current?.focus(), 50);
@@ -310,7 +308,6 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
     if (minor === null || minor <= 0) return setError("Enter an amount greater than zero.");
     if (!accountId) return setError("Choose an account.");
     if (!date) return setError("Choose a transaction date.");
-    if (tngTiming && !effectiveAt) return setError("Choose when this TNG movement occurred.");
     if (kind === "transfer" && (!destinationId || accountId === destinationId)) return setError("Choose two different accounts for a transfer.");
     const source = snapshot.accounts.find((item) => item.id === accountId);
     const destination = snapshot.accounts.find((item) => item.id === destinationId);
@@ -335,8 +332,8 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
     setSaving(true); setError("");
     try {
       await onSubmit({ kind, amount: minor, currencyCode, destinationCurrencyCode: kind === "transfer" ? currencyCode : null, rate: parsedRate, destinationAmount: kind === "transfer" ? minor : null, accountId, destinationAccountId: kind === "transfer" ? destinationId : null,
-        category: kind === "transfer" ? null : category, date: tngTiming ? effectiveAt.slice(0, 10) : date,
-        effectiveAt: tngTiming ? normalizeLocalDateTime(effectiveAt) : null, description: description || null, collections: kind === "expense" ? collectionInputs : [] });
+        category: kind === "transfer" ? null : category, date,
+        effectiveAt: null, description: description || null, collections: kind === "expense" ? collectionInputs : [] });
       onOpenChange(false);
     } catch (reason) { setError(errorMessage(reason, "Could not save the transaction.")); }
     finally { setSaving(false); }
@@ -355,17 +352,15 @@ function StandardTransactionDialog({ open, onOpenChange, snapshot, transaction, 
   const updateCollection = (key: string, input: Partial<CollectionDraft>) => setCollections((items) => items.map((item) => item.key === key ? { ...item, ...input } : item));
   const removeCollection = (row: CollectionDraft) => { if (row.collected && !window.confirm(`Remove ${row.personName || "this person"}? The linked collection credit will be reversed.`)) return; setCollections((items) => items.filter((item) => item.key !== row.key)); };
   const toggleCollected = (row: CollectionDraft, collected: boolean) => { const receivingId = row.receivingAccountId || accountId; const receiving = snapshot.accounts.find((item) => item.id === receivingId); updateCollection(row.key, { collected, receivingAccountId: collected ? receivingId : row.receivingAccountId, receivedCurrencyCode: collected ? row.receivedCurrencyCode || accountCurrencies(receiving!)[0]?.currencyCode || null : row.receivedCurrencyCode, collectedDate: collected ? row.collectedDate || todayIso() : row.collectedDate }); };
-  return <Dialog open={open} onOpenChange={(value) => !saving && onOpenChange(value)} title={transaction ? "Edit transaction" : tngTiming ? fixedKind === "transfer" ? "Reload TNG card" : fixedKind === "expense" ? "Add TNG expense" : "Add TNG card movement" : "Add cash transaction"}
-    description={tngTiming ? "Use the time the movement happened so TNG balance intervals stay accurate." : undefined} width={kind === "expense" ? "lg" : "md"}
+  return <Dialog open={open} onOpenChange={(value) => !saving && onOpenChange(value)} title={transaction ? "Edit transaction" : tngCard ? fixedKind === "transfer" ? "Reload TNG card" : fixedKind === "expense" ? "Add TNG expense" : "Add TNG card movement" : "Add cash transaction"}
+    width={kind === "expense" ? "lg" : "md"}
     error={error}
-    footer={confirmDelete ? <><p className="mr-auto text-sm text-red-700">{collections.some((item) => item.collected) ? "Delete the expense and reverse its collection credits?" : "Delete this permanently?"}</p><Button variant="secondary" onClick={() => setConfirmDelete(false)} disabled={saving}>Keep it</Button><Button variant="danger" onClick={remove} disabled={saving}>Yes, delete</Button></> : <>{transaction && onDelete && <Button className="mr-auto" type="button" variant="ghost" onClick={() => setConfirmDelete(true)} disabled={saving}>Delete</Button>}<Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="transaction-form" disabled={saving}>{saving ? "Saving…" : transaction ? "Save changes" : "Save transaction"}</Button></>}>
+    footer={confirmDelete ? <><p className="mr-auto text-sm text-red-700">{collections.some((item) => item.collected) ? "Delete the expense and reverse its collection credits?" : "Delete this permanently?"}</p><Button variant="secondary" onClick={() => setConfirmDelete(false)} disabled={saving}>Keep it</Button><Button variant="danger" onClick={remove} disabled={saving}>Yes, delete</Button></> : <>{transaction && onDelete && <Button className="mr-auto" type="button" variant="danger" onClick={() => setConfirmDelete(true)} disabled={saving}>Delete</Button>}<Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="transaction-form" disabled={saving}>{saving ? "Saving…" : transaction ? "Save changes" : "Save transaction"}</Button></>}>
     <form id="transaction-form" onSubmit={submit} className="form-stack">
       {!fixedKind && <Segmented value={kind} onChange={changeKind} ariaLabel="Transaction type" options={[{ value: "expense", label: "Expense" }, { value: "income", label: "Income" }, { value: "transfer", label: "Transfer" }]} />}
       <div className="form-grid">
         <Field label={`Amount (${currencyCode || "currency"})`} htmlFor="transaction-amount"><MoneyInput ref={amountRef} id="transaction-amount" value={amount} onValueChange={setAmount} onRejectedPaste={setError} /></Field>
-        {tngTiming
-          ? <Field label="Movement date & time" htmlFor="transaction-time" hint={transaction && !transaction.effectiveAt ? "Choose whether it occurred before or after the card balance update that day." : undefined}><Input id="transaction-time" type="datetime-local" step="60" value={effectiveAt} onChange={(e) => { setEffectiveAt(e.target.value); setDate(e.target.value.slice(0, 10)); }} /></Field>
-          : <Field label="Date" htmlFor="transaction-date"><Input id="transaction-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>}
+        <Field label="Date" htmlFor="transaction-date"><Input id="transaction-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
       </div>
       <Field label={kind === "transfer" ? "From account" : "Account"} htmlFor="transaction-account"><Select id="transaction-account" value={accountId} disabled={!!fixedAccountId} onChange={(e) => { const nextId = e.target.value; const nextAccount = snapshot.accounts.find((item) => item.id === nextId); const nextCode = accountCurrencies(nextAccount!)[0]?.currencyCode || "MYR"; setAccountId(nextId); setCurrencyCode(nextCode); if (destinationAccount && !accountCurrency(destinationAccount, nextCode)) setDestinationId(""); }}><option value="" disabled>Choose an account</option>{availableAccounts.filter((item) => item.id !== fixedDestinationId && (!fixedDestinationId || accountCurrencies(item).some((holding) => accountCurrency(snapshot.accounts.find((account) => account.id === fixedDestinationId)!, holding.currencyCode)))).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
       {sourceAccount && accountCurrencies(sourceAccount).length > 1 && <Field label="Currency" htmlFor="transaction-currency"><Select id="transaction-currency" value={currencyCode} onChange={(event) => { setCurrencyCode(event.target.value); if (destinationAccount && !accountCurrency(destinationAccount, event.target.value)) setDestinationId(""); }}>{accountCurrencies(sourceAccount).map((item) => <option key={item.currencyCode} value={item.currencyCode}>{item.currencyCode}</option>)}</Select></Field>}
@@ -434,7 +429,7 @@ function InvestmentTransactionDialog({ open, onOpenChange, snapshot, transaction
   return <Dialog open={open} onOpenChange={(value) => !saving && onOpenChange(value)} title={transaction ? "Edit investment movement" : "Add investment movement"}
     description="Record money invested or withdrawn. Market changes belong in valuation updates."
     error={error}
-    footer={confirmDelete ? <><p className="mr-auto text-sm text-red-700">Delete this permanently?</p><Button variant="secondary" onClick={() => setConfirmDelete(false)} disabled={saving}>Keep it</Button><Button variant="danger" onClick={remove} disabled={saving}>Yes, delete</Button></> : <>{transaction && onDelete && <Button className="mr-auto" type="button" variant="ghost" onClick={() => setConfirmDelete(true)} disabled={saving}>Delete</Button>}<Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="investment-transaction-form" disabled={saving}>{saving ? "Saving…" : transaction ? "Save changes" : action === "invest" ? "Record investment" : "Record withdrawal"}</Button></>}>
+    footer={confirmDelete ? <><p className="mr-auto text-sm text-red-700">Delete this permanently?</p><Button variant="secondary" onClick={() => setConfirmDelete(false)} disabled={saving}>Keep it</Button><Button variant="danger" onClick={remove} disabled={saving}>Yes, delete</Button></> : <>{transaction && onDelete && <Button className="mr-auto" type="button" variant="danger" onClick={() => setConfirmDelete(true)} disabled={saving}>Delete</Button>}<Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="investment-transaction-form" disabled={saving}>{saving ? "Saving…" : transaction ? "Save changes" : action === "invest" ? "Record investment" : "Record withdrawal"}</Button></>}>
     <form id="investment-transaction-form" onSubmit={submit} className="form-stack">
       <Segmented value={action} onChange={setAction} ariaLabel="Investment movement type" options={[{ value: "invest", label: "Invest" }, { value: "withdraw", label: "Withdraw" }]} />
       <div className="form-grid"><Field label={`Amount (${investmentCurrency || "currency"})`} htmlFor="investment-amount"><MoneyInput ref={amountRef} id="investment-amount" value={amount} onValueChange={setAmount} onRejectedPaste={setError} /></Field><Field label="Date" htmlFor="investment-date"><Input id="investment-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field></div>
@@ -466,22 +461,22 @@ export function TngSetupDialog({ open, onOpenChange, snapshot, onSubmit }: {
   open: boolean; onOpenChange: (value: boolean) => void; snapshot: Snapshot; onSubmit: AsyncSubmit<TngSetupInput>;
 }) {
   const [name, setName] = useState("TNG Card");
-  const [balance, setBalance] = useState("0.00"); const [effectiveAt, setEffectiveAt] = useState(localDateTimeInput());
+  const [balance, setBalance] = useState("0.00"); const [effectiveAt, setEffectiveAt] = useState(todayIso());
   const [error, setError] = useState(""); const [saving, setSaving] = useState(false);
-  useEffect(() => { if (open) { setName("TNG Card"); setBalance("0.00"); setEffectiveAt(localDateTimeInput()); setError(""); } }, [open]);
+  useEffect(() => { if (open) { setName("TNG Card"); setBalance("0.00"); setEffectiveAt(todayIso()); setError(""); } }, [open]);
   async function submit(event: FormEvent) {
     event.preventDefault(); const minor = parseMoney(balance);
     if (minor === null) return setError("Enter the actual card balance.");
-    if (!effectiveAt) return setError("Choose the baseline date and time.");
+    if (!effectiveAt) return setError("Choose the baseline date.");
     if (!name.trim()) return setError("Enter a card name.");
     setSaving(true); setError("");
-    try { await onSubmit({ cardName: name, baseline: { reportedBalance: minor, effectiveAt: normalizeLocalDateTime(effectiveAt) } }); onOpenChange(false); }
+    try { await onSubmit({ cardName: name, baseline: { reportedBalance: minor, effectiveAt: effectiveAt } }); onOpenChange(false); }
     catch (reason) { setError(errorMessage(reason, "Could not set up the TNG card.")); } finally { setSaving(false); }
   }
-  return <Dialog open={open} onOpenChange={(value) => !saving && onOpenChange(value)} title="Set up TNG Card" description="Name the card and start reconciliation from a balance you have actually checked." error={error} footer={<><Button variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="tng-setup-form" disabled={saving}>{saving ? "Setting up…" : "Set baseline"}</Button></>}>
+  return <Dialog open={open} onOpenChange={(value) => !saving && onOpenChange(value)} title="Set up TNG Card" description="Name the card and start reconciliation from a balance you have actually checked." error={error} footer={<><Button variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="tng-setup-form" disabled={saving}>{saving ? "Setting up…" : "Add card"}</Button></>}>
     <form id="tng-setup-form" onSubmit={submit} className="form-stack">
       <Field label="Card name" htmlFor="tng-name"><Input id="tng-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Family TNG Card" maxLength={80} /></Field>
-      <div className="form-grid"><Field label={`Baseline balance (${snapshot.settings.currency})`} htmlFor="tng-baseline"><MoneyInput id="tng-baseline" value={balance} onValueChange={setBalance} onRejectedPaste={setError} /></Field><Field label="Balance date & time" htmlFor="tng-baseline-time"><Input id="tng-baseline-time" type="datetime-local" value={effectiveAt} onChange={(e) => setEffectiveAt(e.target.value)} /></Field></div>
+      <div className="form-grid"><Field label={`Baseline balance (${snapshot.settings.currency})`} htmlFor="tng-baseline"><MoneyInput id="tng-baseline" value={balance} onValueChange={setBalance} onRejectedPaste={setError} /></Field><Field label="Date" htmlFor="tng-baseline-date"><Input id="tng-baseline-date" type="date" value={effectiveAt} onChange={(e) => setEffectiveAt(e.target.value)} /></Field></div>
       <p className="field-hint">This balance is the starting point. Family usage is inferred only between later balance updates.</p>
     </form>
   </Dialog>;
@@ -490,16 +485,16 @@ export function TngSetupDialog({ open, onOpenChange, snapshot, onSubmit }: {
 export function TngCheckpointDialog({ open, onOpenChange, currency, checkpoint, onSubmit }: {
   open: boolean; onOpenChange: (value: boolean) => void; currency: string; checkpoint?: TngCheckpoint | null; onSubmit: AsyncSubmit<TngCheckpointInput>;
 }) {
-  const [balance, setBalance] = useState("0.00"); const [effectiveAt, setEffectiveAt] = useState(localDateTimeInput());
+  const [balance, setBalance] = useState("0.00"); const [effectiveAt, setEffectiveAt] = useState(todayIso());
   const [error, setError] = useState(""); const [saving, setSaving] = useState(false);
-  useEffect(() => { if (open) { setBalance(checkpoint ? moneyInput(checkpoint.reportedBalance) : "0.00"); setEffectiveAt(checkpoint?.effectiveAt.slice(0, 16) || localDateTimeInput()); setError(""); } }, [open, checkpoint]);
+  useEffect(() => { if (open) { setBalance(checkpoint ? moneyInput(checkpoint.reportedBalance) : "0.00"); setEffectiveAt(checkpoint?.effectiveAt.slice(0, 10) || todayIso()); setError(""); } }, [open, checkpoint]);
   async function submit(event: FormEvent) {
     event.preventDefault(); const minor = parseMoney(balance); if (minor === null) return setError("Enter the actual card balance."); if (!effectiveAt) return setError("Choose when you checked it.");
-    setSaving(true); setError(""); try { await onSubmit({ reportedBalance: minor, effectiveAt: normalizeLocalDateTime(effectiveAt) }); onOpenChange(false); }
+    setSaving(true); setError(""); try { await onSubmit({ reportedBalance: minor, effectiveAt: effectiveAt }); onOpenChange(false); }
     catch (reason) { setError(errorMessage(reason, "Could not save this balance update.")); } finally { setSaving(false); }
   }
   return <Dialog open={open} onOpenChange={(value) => !saving && onOpenChange(value)} title={checkpoint ? "Correct balance update" : "Update TNG balance"} description="Qian compares this checkpoint with recorded movements since the previous report." error={error} footer={<><Button variant="secondary" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button><Button type="submit" form="tng-checkpoint-form" disabled={saving}>{saving ? "Calculating…" : "Save balance"}</Button></>}>
-    <form id="tng-checkpoint-form" className="form-stack" onSubmit={submit}><div className="form-grid"><Field label={`Actual remaining balance (${currency})`} htmlFor="tng-balance"><MoneyInput id="tng-balance" value={balance} onValueChange={setBalance} onRejectedPaste={setError} autoFocus /></Field><Field label="Checked at" htmlFor="tng-balance-time"><Input id="tng-balance-time" type="datetime-local" value={effectiveAt} onChange={(e) => setEffectiveAt(e.target.value)} /></Field></div></form>
+    <form id="tng-checkpoint-form" className="form-stack" onSubmit={submit}><div className="form-grid"><Field label={`Remaining balance (${currency})`} htmlFor="tng-balance"><MoneyInput id="tng-balance" value={balance} onValueChange={setBalance} onRejectedPaste={setError} autoFocus /></Field><Field label="Date" htmlFor="tng-balance-date"><Input id="tng-balance-date" type="date" value={effectiveAt} onChange={(e) => setEffectiveAt(e.target.value)} /></Field></div></form>
   </Dialog>;
 
 }

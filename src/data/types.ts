@@ -154,7 +154,7 @@ export type TngSetupInput = {
 
 export interface QianBackup {
   format: "qian-backup";
-  version: 8;
+  version: 9;
   exportedAt: string;
   data: Snapshot;
 }
@@ -167,6 +167,7 @@ export interface DataStore {
   deleteAccount(id: string): Promise<void>;
   updateAccountRate(id: string, rate: number): Promise<Account>;
   createCurrency(input: Pick<CurrencyDefinition, "code" | "name" | "symbol">): Promise<CurrencyDefinition>;
+  updateCurrency(code: string, input: Pick<CurrencyDefinition, "code" | "name" | "symbol">): Promise<CurrencyDefinition>;
   setCurrencyArchived(code: string, archived: boolean): Promise<CurrencyDefinition>;
   deleteCurrency(code: string): Promise<void>;
   createCategory(input: CategoryInput): Promise<Category>;

@@ -132,18 +132,18 @@ equal(datedExpense.effectiveAt, null, "ordinary transactions persist with a date
 
 const backdated = await store.createTransaction({ kind: "expense", amount: 5_00, accountId: cardId, destinationAccountId: null, category: "Food", date: "2026-09-04", effectiveAt: "2026-09-04T12:30:00", description: "Backdated personal" });
 state = await store.getSnapshot();
-equal(state.transactions.filter((item) => item.systemManaged).map((item) => item.amount), [40_00], "backdated personal expense updates linked family expense");
+equal(state.transactions.filter((item) => item.systemManaged).map((item) => item.amount), [45_00], "same-day expense entered later follows the existing checkpoint");
 equal(state.transactions.filter((item) => item.tngCheckpointId === firstCheckpoint.id).length, 1, "recalculation never duplicates generated expense");
 
 const secondCheckpoint = await store.createTngCheckpoint(firstCard.id, { reportedBalance: 50_00, effectiveAt: "2026-09-04T14:00:00" });
 state = await store.getSnapshot();
 equal(state.transactions.filter((item) => item.systemManaged).length, 2, "same-day repeated checkpoint creates one expense per interval");
-equal(analyzeTng(state).map((item) => item.familySpending), [40_00, 10_00], "same-day boundaries are deterministic");
+equal(analyzeTng(state).map((item) => item.familySpending), [45_00, 5_00], "same-day boundaries follow entry order");
 const ambiguousState = structuredClone(state);
 ambiguousState.transactions.find((item) => item.id === backdated.id)!.effectiveAt = null;
-equal(analyzeTng(ambiguousState).some((item) => item.status === "ambiguous"), true, "date-only movement on checkpoint day requires explicit placement");
+equal(analyzeTng(ambiguousState).map((item) => item.familySpending), analyzeTng(state).map((item) => item.familySpending), "legacy movement times do not affect date-only reconciliation");
 await store.updateTngCheckpoint(secondCheckpoint.id, { reportedBalance: 52_00, effectiveAt: "2026-09-04T14:00:00" });
-equal(analyzeTng(await store.getSnapshot())[1].familySpending, 8_00, "checkpoint correction updates the affected interval");
+equal(analyzeTng(await store.getSnapshot())[1].familySpending, 3_00, "checkpoint correction updates the affected interval");
 await store.updateTngCheckpoint(secondCheckpoint.id, { reportedBalance: 50_00, effectiveAt: "2026-09-04T14:00:00" });
 await store.deleteTngCheckpoint(firstCheckpoint.id);
 state = await store.getSnapshot();
@@ -152,10 +152,11 @@ equal(analyzeTng(state)[0].familySpending, 50_00, "checkpoint deletion recompute
 
 await store.updateTransaction(backdated.id, { kind: "expense", amount: 200_00, accountId: cardId, destinationAccountId: null, category: "Food", date: "2026-09-04", effectiveAt: "2026-09-04T12:30:00", description: "Corrected personal expense" });
 state = await store.getSnapshot();
-equal(analyzeTng(state)[0].status, "invalid", "backdated correction can flag an invalid interval");
-equal(state.transactions.filter((item) => item.systemManaged).length, 0, "invalid interval is not presented as reconciled spending");
-await rejects(() => store.createTngCheckpoint(firstCard.id, { reportedBalance: 200_00, effectiveAt: "2026-09-04T15:00:00" }), "higher", "negative inferred spending rejects a new checkpoint");
-equal((await store.getSnapshot()).tngCheckpoints.length, 2, "rejected checkpoint is not persisted");
+equal(analyzeTng(state)[0].familySpending < 0, true, "backdated correction reconciles an inferred family reload");
+equal(state.transactions.filter((item) => item.systemManaged && item.kind === "income").length, 1, "negative inferred spending credits the card once");
+const familyReloadCheckpoint = await store.createTngCheckpoint(firstCard.id, { reportedBalance: 200_00, effectiveAt: "2026-09-04T15:00:00" });
+equal(balancesByAccount(await store.getSnapshot())[cardId], 200_00, "higher checkpoint credits a family reload");
+await store.deleteTngCheckpoint(familyReloadCheckpoint.id);
 
 await store.configureTng({ cardName: "Second TNG Card", baseline: { reportedBalance: 30_00, effectiveAt: "2026-09-04T10:00:00" } });
 state = await store.getSnapshot(); const secondCard = state.tngCards[1];
@@ -208,7 +209,7 @@ await restoreTarget.restore(createBackup(state));
 equal(await restoreTarget.getSnapshot(), state, "complete restore retains categories and TNG reconciliation data");
 const legacy = { format: "qianlai-backup", version: 1, exportedAt: createdAt, data: { accounts: [a], transactions: [transaction({ id: "old", kind: "expense", amount: 100, accountId: "a", date: "2026-01-01", category: "Others" })].map(({ effectiveAt: _e, systemManaged: _s, tngCheckpointId: _t, intervalStart: _i, intervalEnd: _n, ...item }) => item), valuations: [], settings: { currency: "MYR", lastAccountId: null } } };
 const migrated = parseBackup(JSON.stringify(legacy));
-equal(migrated.version, 7, "version 1 backup migrates non-destructively");
+equal(migrated.version, 9, "version 1 backup migrates non-destructively");
 equal(migrated.data.categories.find((item) => item.name === "Others")?.hidden, true, "historical generic category is retained but hidden");
 ok(!migrated.data.categories.some((item) => item.name === "Other"), "unused generic category is not seeded");
 const version3WithOther = { ...createBackup(state), version: 3, data: { ...state, accounts: state.accounts.map((item, index) => index === 0 ? { ...item, type: "other" } : item) } };
@@ -251,7 +252,7 @@ const collectionBackup = createBackup(collectionState); const collectionRestore 
 equal((await collectionRestore.getSnapshot()).expenseCollections, collectionState.expenseCollections, "backup and restore preserve every collection row");
 await rejects(() => collectionStore.updateTransaction(sharedExpense.id, { kind: "income", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: collectionState.expenseCollections }), "changing the transaction type", "expense type cannot change while collections exist");
 await rejects(() => collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 40_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: collectionState.expenseCollections }), "cannot exceed", "collection total cannot exceed the original expense");
-await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: [{ ...alex, amount: 25_00 }, { ...ben, collected: true, receivingAccountId: "b", collectedDate: "2026-02-02" }] });
+await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: [{ ...alex, amount: 25_00, receivedAmount: 25_00 }, { ...ben, collected: true, receivingAccountId: "b", collectedDate: "2026-02-02" }] });
 equal(balancesByAccount(await collectionStore.getSnapshot()), { a: 35_00, b: 40_00 }, "editing a checked amount updates its existing credit");
 collectionState = await collectionStore.getSnapshot(); const editedAlex = collectionState.expenseCollections.find((item) => item.personName === "Alex")!; const collectedBen = collectionState.expenseCollections.find((item) => item.personName === "Ben")!;
 await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: [{ ...editedAlex, collected: false, receivingAccountId: null, collectedDate: null }, collectedBen] });
@@ -273,7 +274,7 @@ await currencyStore.updateAccountRate(usd.id, 500);
 currencyState = await currencyStore.getSnapshot();
 equal(monthTotals(currencyState, "2026-01").income, historicalBeforeRateChange, "current rate changes do not rewrite historical reports");
 equal(toMyr(balancesByAccount(currencyState)[usd.id], currencyState.accounts.find((item) => item.id === usd.id)!.currentRate), 550_00, "current MYR balance uses the latest account rate");
-await rejects(() => currencyStore.createTransaction({ kind: "transfer", amount: 10_00, rate: 500, destinationAmount: 48_00, accountId: usd.id, destinationAccountId: "a", category: null, date: "2026-01-21", effectiveAt: null, description: "Exchange" }), "same currency", "cross-currency transfers are rejected");
+await rejects(() => currencyStore.createTransaction({ kind: "transfer", amount: 10_00, rate: 500, destinationAmount: 48_00, accountId: usd.id, destinationAccountId: "a", category: null, date: "2026-01-21", effectiveAt: null, description: "Exchange" }), "currency available on the destination account", "cross-currency transfers are rejected");
 const custom = await currencyStore.createCurrency({ code: "nzd", name: " New Zealand Dollar ", symbol: " NZ$ " });
 equal([custom.code, custom.name, custom.symbol], ["NZD", "New Zealand Dollar", "NZ$"], "custom currency values are normalized");
 await currencyStore.setCurrencyArchived("NZD", true);

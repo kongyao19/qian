@@ -1,5 +1,5 @@
-import type { Account, AccountType, ExpenseCollection, FinanceTransaction, Snapshot, Valuation } from "./types";
-import { transactionEffectiveAt } from "./tng";
+import type { Account, AccountType, ExpenseCollection, FinanceTransaction, Snapshot, TngCheckpoint, Valuation } from "./types";
+import { checkpointOrder, entryOrder, isFamilyReload, reportingKind } from "./tng";
 import { accountCurrencies, toMyr } from "./currency";
 
 type BalanceEvent =
@@ -27,13 +27,14 @@ export function accountBalance(
   valuations: Valuation[],
   collections: ExpenseCollection[] = [],
   currencyCode = account.currencyCode,
+  baseline?: TngCheckpoint,
 ): number {
   const events: BalanceEvent[] = [
     ...transactions
       .filter((item) => (item.accountId === account.id && item.currencyCode === currencyCode) || (item.destinationAccountId === account.id && (item.destinationCurrencyCode || item.currencyCode) === currencyCode))
       .map((transaction) => ({
         kind: "transaction" as const,
-        date: transactionEffectiveAt(transaction),
+        date: transaction.date,
         createdAt: transaction.createdAt,
         transaction,
       })),
@@ -41,25 +42,30 @@ export function accountBalance(
       .filter((item) => item.accountId === account.id && currencyCode === account.currencyCode)
       .map((valuation) => ({
         kind: "valuation" as const,
-        date: `${valuation.date}T12:00:00`,
+        date: valuation.date,
         createdAt: valuation.createdAt,
         valuation,
       })),
     ...collections
       .filter((item) => item.collected && item.receivingAccountId === account.id && item.receivedCurrencyCode === currencyCode && item.collectedDate)
-      .map((collection) => ({ kind: "collection" as const, date: `${collection.collectedDate}T12:00:00`, createdAt: collection.updatedAt, collection })),
+      .map((collection) => ({ kind: "collection" as const, date: collection.collectedDate!, createdAt: collection.updatedAt, collection })),
   ].sort((a, b) => `${a.date}|${a.createdAt}|${a.kind}`.localeCompare(`${b.date}|${b.createdAt}|${b.kind}`));
 
-  return events.reduce((balance, event) => {
+  return events.filter((event) => !baseline || entryOrder(event.date, event.createdAt) > checkpointOrder(baseline)).reduce((balance, event) => {
     if (event.kind === "valuation") return event.valuation.value;
     if (event.kind === "collection") return balance + (event.collection.receivedAmount ?? event.collection.amount);
     return balance + transactionDelta(event.transaction, account.id, currencyCode);
-  }, accountCurrencies(account).find((item) => item.currencyCode === currencyCode)?.openingBalance ?? 0);
+  }, baseline?.reportedBalance ?? accountCurrencies(account).find((item) => item.currencyCode === currencyCode)?.openingBalance ?? 0);
+}
+
+function tngBaseline(snapshot: Snapshot, accountId: string) {
+  const card = snapshot.tngCards.find((item) => item.accountId === accountId);
+  return card ? snapshot.tngCheckpoints.filter((item) => item.cardId === card.id).sort((a, b) => checkpointOrder(a).localeCompare(checkpointOrder(b)))[0] : undefined;
 }
 
 export function currencyBalancesByAccount(snapshot: Snapshot): Record<string, Record<string, number>> {
   return Object.fromEntries(snapshot.accounts.map((account) => [account.id, Object.fromEntries(
-    accountCurrencies(account).map((item) => [item.currencyCode, accountBalance(account, snapshot.transactions, snapshot.valuations, snapshot.expenseCollections, item.currencyCode)]),
+    accountCurrencies(account).map((item) => [item.currencyCode, accountBalance(account, snapshot.transactions, snapshot.valuations, snapshot.expenseCollections, item.currencyCode, tngBaseline(snapshot, account.id))]),
   )]));
 }
 
@@ -77,7 +83,7 @@ export function balancesByAccount(snapshot: Snapshot): Record<string, number> {
   return Object.fromEntries(
     snapshot.accounts.map((account) => [
       account.id,
-      accountBalance(account, snapshot.transactions, snapshot.valuations, snapshot.expenseCollections, account.currencyCode),
+      accountBalance(account, snapshot.transactions, snapshot.valuations, snapshot.expenseCollections, account.currencyCode, tngBaseline(snapshot, account.id)),
     ]),
   );
 }
@@ -111,18 +117,18 @@ export function monthTotals(snapshot: Snapshot, month: string) {
   const liquidIds = new Set(snapshot.accounts.filter((account) => account.type === "liquid").map((account) => account.id));
   const transactions = snapshot.transactions.filter((item) => item.date.startsWith(month) && liquidIds.has(item.accountId));
   const income = transactions
-    .filter((item) => item.kind === "income")
+    .filter((item) => reportingKind(item) === "income")
     .reduce((sum, item) => sum + (item.myrAmount ?? 0), 0);
   const expenses = transactions
-    .filter((item) => item.kind === "expense")
-    .reduce((sum, item) => sum + (item.myrAmount ?? 0), 0);
+    .filter((item) => reportingKind(item) === "expense")
+    .reduce((sum, item) => sum + (isFamilyReload(item) ? -1 : 1) * (item.myrAmount ?? 0), 0);
   const reimbursements = snapshot.expenseCollections.filter((item) => item.collected && item.collectedDate?.startsWith(month) && liquidIds.has(item.receivingAccountId || ""));
   const reimbursementTotal = reimbursements.reduce((sum, item) => sum + (item.receivedMyrAmount ?? 0), 0);
   const categoryTotals = transactions
-      .filter((item) => item.kind === "expense")
+      .filter((item) => reportingKind(item) === "expense")
       .reduce<Record<string, number>>((totals, item) => {
         const category = item.category || "Uncategorised";
-        totals[category] = (totals[category] || 0) + (item.myrAmount ?? 0);
+        totals[category] = (totals[category] || 0) + (isFamilyReload(item) ? -1 : 1) * (item.myrAmount ?? 0);
         return totals;
       }, {});
   for (const collection of reimbursements) {
@@ -145,8 +151,8 @@ export function accountActivity(snapshot: Snapshot, accountId: string) {
   const valuations = snapshot.valuations.filter((item) => item.accountId === accountId);
   const collections = snapshot.expenseCollections.filter((item) => item.collected && item.receivingAccountId === accountId && item.collectedDate);
   return [
-    ...transactions.map((item) => ({ type: "transaction" as const, date: transactionEffectiveAt(item), createdAt: item.createdAt, item })),
-    ...valuations.map((item) => ({ type: "valuation" as const, date: `${item.date}T12:00:00`, createdAt: item.createdAt, item })),
-    ...collections.map((item) => ({ type: "collection" as const, date: `${item.collectedDate}T12:00:00`, createdAt: item.updatedAt, item })),
+    ...transactions.map((item) => ({ type: "transaction" as const, date: item.date, createdAt: item.createdAt, item })),
+    ...valuations.map((item) => ({ type: "valuation" as const, date: item.date, createdAt: item.createdAt, item })),
+    ...collections.map((item) => ({ type: "collection" as const, date: item.collectedDate!, createdAt: item.updatedAt, item })),
   ].sort((a, b) => `${b.date}|${b.createdAt}`.localeCompare(`${a.date}|${a.createdAt}`));
 }

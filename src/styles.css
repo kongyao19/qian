@@ -239,6 +239,7 @@
   }
   .transaction-date { @apply text-right text-[10px] font-semibold text-muted; }
   .transaction-amount { @apply text-right text-sm font-extrabold; }
+  .transaction-amount.transfer, .transaction-details.transfer .money { color: #41698f; }
   .transaction-filters { @apply p-5; }
   .filter-grid { @apply grid grid-cols-3 gap-3.5; }
   .filter-grid label { @apply flex flex-col gap-1.5 text-[10px] font-bold uppercase tracking-[.08em] text-muted; }
@@ -334,6 +335,9 @@
   .account-hero p { @apply mt-5 text-[10px] font-bold uppercase tracking-[.1em] text-gold-100; }
   .hero-balance { @apply mt-1 block text-3xl font-extrabold tracking-[-.04em]; }
   .hero-actions { @apply flex flex-wrap justify-end gap-2; }
+  .tng-hero { flex-wrap: wrap; }
+  .tng-hero-header { @apply flex w-full items-center justify-between gap-3; }
+  .tng-hero h1 { margin-top: 0; }
   .account-hero .button-secondary { @apply border-white/20 bg-white/10 text-white hover:bg-white/20; }
   .account-hero .button-primary { @apply bg-[#fffdf7] text-gold-700 hover:bg-gold-50; }
   .detail-metrics { @apply grid grid-cols-3 gap-3; }
@@ -442,12 +446,7 @@
   .card-switcher { @apply flex gap-2 overflow-x-auto pb-1; }
   .card-switcher button { @apply flex shrink-0 items-center gap-2 rounded-xl border border-line bg-[#fffdf7] px-4 py-2.5 text-xs font-bold text-muted transition-colors hover:border-gold-300 hover:text-gold-700; }
   .card-switcher button.active { @apply border-gold-600 bg-gold-50 text-gold-800 ring-1 ring-gold-100; }
-  .selected-card-title h2 { @apply mt-1 text-xl font-extrabold tracking-[-.025em]; }
-  .tng-balance-grid { @apply grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-3; }
-  .reported-balance, .calculated-balance { @apply p-5; }
-  .reported-balance { @apply border-gold-600 bg-gold-700 text-white; }
-  .reported-balance .stat-top, .reported-balance .stat-hint { @apply text-gold-100; }
-  .tng-actions { @apply flex min-w-[190px] flex-col gap-2; }
+  .checkpoint-actions .category-icon-action:disabled { opacity: .35; cursor: not-allowed; }
   .checkpoint-caveat { @apply flex items-center gap-2 rounded-xl border border-[#dac18c] bg-[#fff3cf] px-4 py-3 text-xs font-semibold text-[#805518]; }
   .tng-columns { @apply grid grid-cols-2 gap-4; }
   .checkpoint-list { @apply divide-y divide-line; }
@@ -457,11 +456,6 @@
   .checkpoint-row span { @apply text-[10px] text-muted; }
   .checkpoint-row small { @apply text-[10px] font-semibold leading-4; }
   .checkpoint-actions { @apply flex shrink-0; }
-  .interval-alerts { @apply space-y-2; }
-  .interval-alert { @apply flex items-start gap-3 rounded-xl border border-[#dac18c] bg-[#fff3cf] p-4 text-[#805518]; }
-  .interval-alert > svg { @apply mt-0.5 shrink-0; }
-  .interval-alert strong { @apply text-sm font-extrabold; }
-  .interval-alert p { @apply mb-2 mt-1 text-xs leading-5; }
   .dialog-overlay {
     @apply fixed inset-0 z-40 backdrop-blur-md;
     background: rgba(36, 26, 12, 0.45);
@@ -597,8 +591,7 @@
   .filter-grid:has(> label:nth-child(5):last-child) .search-filter { grid-column: auto; }
   .transaction-totals.three { grid-template-columns: 1fr; }
   .category-create { grid-template-columns: 1fr; }
-  .tng-balance-grid, .tng-columns { grid-template-columns: 1fr; }
-  .tng-actions { display: grid; grid-template-columns: 1fr; }
+  .tng-columns { grid-template-columns: 1fr; }
   .investment-overview { grid-template-columns: 1fr; }
   .investment-account-list { border-left: 0; border-top: 1px solid #e5d7b7; padding-left: 0; padding-top: 16px; }
   .spending-header { align-items: flex-start; }
@@ -683,7 +676,7 @@
   }
   
   /* VIP Gold Stat Card (Total Assets) */
-  .stat-card-accent, .reported-balance {
+  .stat-card-accent {
     background: linear-gradient(135deg, #fce9a5 0%, #f4cd5c 40%, #e2ab2c 85%, #d19515 100%);
     border: 1px solid #dca72b;
     color: #2b1d06;
@@ -694,7 +687,7 @@
     box-shadow: 0 14px 32px rgba(160, 105, 15, 0.28);
   }
   .account-hero { background-image: none; }
-  .stat-card-accent .stat-top, .stat-card-accent .stat-hint, .reported-balance .stat-top, .reported-balance .stat-hint, .account-hero p { color: inherit; }
+  .stat-card-accent .stat-top, .stat-card-accent .stat-hint, .account-hero p { color: inherit; }
   .stat-card-accent .stat-top > svg { color: #6e4604; }
   .stat-value { @apply mt-6 text-[28px] font-black tracking-tight text-[#2b1f0d]; }
   .stat-card-accent .stat-value { color: #2b1d06; text-shadow: 0 1px 2px rgba(255, 255, 255, 0.3); }
@@ -731,7 +724,8 @@
     transform: translateY(-0.5px);
   }
   .button-danger {
-    background: linear-gradient(135deg, #b91c1c 0%, #991b1b 100%);
+    background: #b91c1c;
+    color: #fff;
     border: 1px solid #ef4444;
     box-shadow: 0 3px 10px rgba(185, 28, 28, 0.25);
   }
@@ -941,6 +935,21 @@
 }
 
 /* Keep text buttons comfortably sized even when they sit inside narrow flex rows. */
+/* Dialog delete actions share the expense icon's soft red palette. */
+.dialog-content :is(.button-danger, .collection-remove) {
+  background: linear-gradient(145deg, #ffe5dc, #f7cebe);
+  color: #a3462f;
+  border-color: #eab6a6;
+  box-shadow: none;
+}
+
+.dialog-content :is(.button-danger, .collection-remove):hover {
+  background: #f7cebe;
+  color: #a3462f;
+  border-color: #eab6a6;
+  box-shadow: none;
+}
+
 button.button-md:not(.button-icon) {
   min-width: max-content;
   min-height: 44px;
@@ -1017,11 +1026,17 @@ button.button-sm:not(.button-icon) {
   color: #6f4808;
 }
 
-.category-icon-action-remove {
-  color: #a94437;
+.category-icon-action-remove:hover {
+  background: #fae5df;
+  color: #8f332b;
 }
 
-.category-icon-action-remove:hover {
+.currency-actions > button.button-sm {
+  width: 112px;
+  min-width: 112px;
+}
+
+.currency-actions .currency-remove:hover {
   background: #fae5df;
   color: #8f332b;
 }

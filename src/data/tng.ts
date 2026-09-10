@@ -2,7 +2,13 @@ import { newId } from "../lib/utils";
 import type { FinanceTransaction, Snapshot, TngCheckpoint } from "./types";
 import { FAMILY_USAGE_CATEGORY } from "./types";
 
-export type TngIntervalStatus = "reconciled" | "invalid" | "ambiguous";
+export function isFamilyReload(transaction: FinanceTransaction): boolean {
+  return transaction.systemManaged && transaction.kind === "income" && transaction.category === FAMILY_USAGE_CATEGORY;
+}
+
+export function reportingKind(transaction: FinanceTransaction) {
+  return isFamilyReload(transaction) ? "expense" : transaction.kind;
+}
 
 export interface TngInterval {
   checkpoint: TngCheckpoint;
@@ -10,13 +16,15 @@ export interface TngInterval {
   inflows: number;
   outflows: number;
   familySpending: number;
-  discrepancy: number;
-  status: TngIntervalStatus;
-  ambiguousTransactionIds: string[];
 }
 
-export function transactionEffectiveAt(transaction: FinanceTransaction): string {
-  return transaction.effectiveAt || `${transaction.date}T12:00:00`;
+// Legacy effectiveAt values remain readable; only their calendar date is used.
+export function checkpointOrder(checkpoint: TngCheckpoint): string {
+  return entryOrder(checkpoint.effectiveAt, checkpoint.createdAt);
+}
+
+export function entryOrder(date: string, recordedAt: string): string {
+  return `${date.slice(0, 10)}|${recordedAt}`;
 }
 
 function movement(transaction: FinanceTransaction, accountId: string): number {
@@ -43,22 +51,16 @@ export function analyzeTngCard(snapshot: Snapshot, cardId: string): TngInterval[
   if (!card) return [];
   const accountId = card.accountId;
   const checkpoints = snapshot.tngCheckpoints.filter((item) => item.cardId === cardId).sort((a, b) =>
-    `${a.effectiveAt}|${a.createdAt}|${a.id}`.localeCompare(`${b.effectiveAt}|${b.createdAt}|${b.id}`),
+    checkpointOrder(a).localeCompare(checkpointOrder(b)),
   );
   const explicit = snapshot.transactions.filter((item) => touchesCard(item, accountId) && !item.systemManaged);
   const reimbursements = snapshot.expenseCollections.filter((item) => item.collected && item.receivingAccountId === accountId && item.collectedDate);
   return checkpoints.slice(1).map((checkpoint, index) => {
     const previous = checkpoints[index];
     const intervalTransactions = explicit.filter((item) => {
-      const at = transactionEffectiveAt(item);
-      return at > previous.effectiveAt && at <= checkpoint.effectiveAt;
+      const at = entryOrder(item.date, item.createdAt);
+      return at > checkpointOrder(previous) && at <= checkpointOrder(checkpoint);
     });
-    const previousDate = previous.effectiveAt.slice(0, 10);
-    const checkpointDate = checkpoint.effectiveAt.slice(0, 10);
-    const boundaryDates = new Set([previousDate, checkpointDate]);
-    const ambiguousTransactionIds = explicit
-      .filter((item) => !item.effectiveAt && item.date >= previousDate && item.date <= checkpointDate && boundaryDates.has(item.date))
-      .map((item) => item.id);
     let inflows = 0;
     let outflows = 0;
     for (const item of intervalTransactions) {
@@ -67,24 +69,16 @@ export function analyzeTngCard(snapshot: Snapshot, cardId: string): TngInterval[
       else outflows += -delta;
     }
     for (const collection of reimbursements) {
-      const at = `${collection.collectedDate}T12:00:00`;
-      if (at > previous.effectiveAt && at <= checkpoint.effectiveAt) inflows += collection.receivedAmount ?? collection.amount;
+      const at = entryOrder(collection.collectedDate!, collection.updatedAt);
+      if (at > checkpointOrder(previous) && at <= checkpointOrder(checkpoint)) inflows += collection.receivedAmount ?? collection.amount;
     }
     const familySpending = previous.reportedBalance + inflows - outflows - checkpoint.reportedBalance;
-    const status: TngIntervalStatus = ambiguousTransactionIds.length
-      ? "ambiguous"
-      : familySpending < 0
-        ? "invalid"
-        : "reconciled";
     return {
       checkpoint,
       previous,
       inflows,
       outflows,
-      familySpending: Math.max(0, familySpending),
-      discrepancy: familySpending < 0 ? -familySpending : 0,
-      status,
-      ambiguousTransactionIds,
+      familySpending,
     };
   });
 }
@@ -98,20 +92,22 @@ export function reconcileTng(snapshot: Snapshot): Snapshot {
   );
   const explicitTransactions = snapshot.transactions.filter((item) => !item.systemManaged);
   const generated: FinanceTransaction[] = analyzeTng({ ...snapshot, transactions: explicitTransactions })
-    .filter((interval) => interval.status === "reconciled" && interval.familySpending > 0)
+    .filter((interval) => interval.familySpending !== 0)
     .map((interval) => {
       const existing = priorGenerated.get(interval.checkpoint.id);
       const accountId = snapshot.tngCards.find((item) => item.id === interval.checkpoint.cardId)!.accountId;
       const now = new Date().toISOString();
-      const unchanged = existing && existing.amount === interval.familySpending && existing.accountId === accountId
-        && existing.date === interval.checkpoint.effectiveAt.slice(0, 10) && existing.effectiveAt === interval.checkpoint.effectiveAt
-        && existing.intervalStart === interval.previous.effectiveAt && existing.intervalEnd === interval.checkpoint.effectiveAt;
+      const kind = interval.familySpending < 0 ? "income" as const : "expense" as const;
+      const amount = Math.abs(interval.familySpending);
+      const unchanged = existing && existing.kind === kind && existing.amount === amount && existing.accountId === accountId
+        && existing.date === interval.checkpoint.effectiveAt.slice(0, 10) && existing.effectiveAt === null
+        && existing.intervalStart === interval.previous.effectiveAt.slice(0, 10) && existing.intervalEnd === interval.checkpoint.effectiveAt.slice(0, 10);
       return {
         id: existing?.id || newId("txn"),
-        kind: "expense",
-        amount: interval.familySpending,
+        kind,
+        amount,
         rate: 100,
-        myrAmount: interval.familySpending,
+        myrAmount: amount,
         destinationAmount: null,
         destinationMyrAmount: null,
         currencyCode: "MYR",
@@ -120,27 +116,15 @@ export function reconcileTng(snapshot: Snapshot): Snapshot {
         destinationAccountId: null,
         category: FAMILY_USAGE_CATEGORY,
         date: interval.checkpoint.effectiveAt.slice(0, 10),
-        effectiveAt: interval.checkpoint.effectiveAt,
-        description: "Inferred from reported TNG card balances",
+        effectiveAt: null,
+        description: kind === "income" ? "Family reload · offsets inferred family spending" : "Inferred family spending",
         systemManaged: true,
         tngCheckpointId: interval.checkpoint.id,
-        intervalStart: interval.previous.effectiveAt,
-        intervalEnd: interval.checkpoint.effectiveAt,
-        createdAt: existing?.createdAt || now,
+        intervalStart: interval.previous.effectiveAt.slice(0, 10),
+        intervalEnd: interval.checkpoint.effectiveAt.slice(0, 10),
+        createdAt: interval.checkpoint.createdAt,
         updatedAt: unchanged ? existing.updatedAt : now,
       };
     });
   return { ...snapshot, transactions: [...explicitTransactions, ...generated] };
-}
-
-export function assertNewCheckpointIsValid(snapshot: Snapshot, checkpointId: string) {
-  const intervals = analyzeTng(snapshot).filter((item) => item.checkpoint.id === checkpointId || item.previous.id === checkpointId);
-  const ambiguous = intervals.find((item) => item.status === "ambiguous");
-  if (ambiguous) {
-    throw new Error("A date-only card transaction falls on a checkpoint day. Edit it and choose whether its usage time was before or after this balance update.");
-  }
-  const invalid = intervals.find((item) => item.status === "invalid");
-  if (invalid) {
-    throw new Error(`This balance is ${(invalid.discrepancy / 100).toFixed(2)} higher than the recorded movements allow. Check the balance, reloads, refunds, and personal expenses.`);
-  }
 }

@@ -1,4 +1,10 @@
-import type { Account, CurrencyDefinition, FinanceTransaction } from "./types";
+import type { Account, CurrencyDefinition, FinanceTransaction, Snapshot } from "./types";
+
+export function currencyInUse(snapshot: Snapshot, code: string): boolean {
+  return snapshot.accounts.some((account) => accountCurrencies(account).some((holding) => holding.currencyCode === code))
+    || snapshot.transactions.some((item) => item.currencyCode === code || item.destinationCurrencyCode === code)
+    || snapshot.expenseCollections.some((item) => item.receivedCurrencyCode === code);
+}
 
 export const BUILT_IN_CURRENCIES: ReadonlyArray<Omit<CurrencyDefinition, "createdAt">> = [
   { code: "MYR", name: "Malaysian Ringgit", symbol: "RM", builtIn: true, archived: false },

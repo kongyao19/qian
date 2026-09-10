@@ -1,9 +1,7 @@
 import {
-  ArrowDownLeft,
+  AlertTriangle,
   ArrowLeft,
   ArrowLeftRight,
-  ArrowUpRight,
-  AlertTriangle,
   Clock3,
   CreditCard,
   ChevronRight,
@@ -29,12 +27,12 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { accountActivity, accountTotalMyr, balancesByAccount, currencyBalancesByAccount, investmentMoneyIn, monthTotals, totalForType, totalForTypeResult } from "../data/calculations";
-import { accountCurrencies, accountToMyr, toMyr } from "../data/currency";
-import { analyzeTngCard, transactionEffectiveAt } from "../data/tng";
-import type { Account, AccountType, Category, CategoryKind, ExpenseCollection, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, Valuation } from "../data/types";
+import { accountCurrencies, currencyInUse, accountToMyr, toMyr } from "../data/currency";
+import { analyzeTngCard, checkpointOrder, isFamilyReload, reportingKind } from "../data/tng";
+import type { Account, AccountType, Category, CategoryKind, CurrencyDefinition, ExpenseCollection, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, Valuation } from "../data/types";
 import { FAMILY_USAGE_CATEGORY } from "../data/types";
-import { accountTextColor, formatDate, formatDateTime, formatMoney, formatNativeMoney, monthLabel } from "../lib/utils";
-import { Button, Card, Dialog, Input, Select } from "./ui";
+import { accountTextColor, formatDate, formatMoney, formatNativeMoney, monthLabel } from "../lib/utils";
+import { Button, Card, Dialog, Field, Input, Select } from "./ui";
 import { CoinIcon, FortuneIcon, InvestmentIcon, LiquidCashIcon, MonthPicker, ProsperitySeal, YuanbaoIcon } from "./prosperity";
 import { SpendingDonut, type SpendingCategoryDatum } from "./spending-donut";
 
@@ -264,8 +262,8 @@ export function TransactionRow({ transaction, accounts, currency, collections = 
       <span className={`transaction-icon ${transaction.kind}`}><Icon size={18} strokeWidth={1.9} /></span>
       <span className="transaction-copy"><strong>{title}</strong><span>{subtitle}{myrAmount !== null && displayCurrency !== "MYR" ? ` · ${formatMoney(myrAmount ?? 0, "MYR")}` : ""}{collectionSummary.outstanding > 0 && <em className="to-collect-flag">To collect {formatNativeMoney(collectionSummary.outstanding, transaction.currencyCode || currency)}</em>}</span></span>
       <span className="transaction-date">{formatDate(transaction.date)}</span>
-      <strong className={`money transaction-amount ${positive ? "positive" : transaction.kind === "expense" || transaction.kind === "transfer" ? "negative" : ""}`}>
-        {positive ? "+" : transaction.kind === "expense" || transaction.kind === "transfer" ? "−" : ""}{formatNativeMoney(nativeAmount, displayCurrency || currency).replace("-", "")}
+      <strong className={`money transaction-amount ${transaction.kind === "transfer" ? "transfer" : positive ? "positive" : transaction.kind === "expense" ? "negative" : ""}`}>
+        {transaction.kind === "transfer" ? "" : positive ? "+" : transaction.kind === "expense" ? "−" : ""}{formatNativeMoney(nativeAmount, displayCurrency || currency).replace("-", "")}
       </strong>
       <ChevronRight className="row-chevron" size={16} />
     </button>
@@ -276,8 +274,8 @@ export type TransactionFilters = { mode: "all" | "income" | "expense"; from: str
 export function filterTransactions(transactions: FinanceTransaction[], filters: TransactionFilters): FinanceTransaction[] {
   const fixedKind = filters.mode === "all" ? null : filters.mode;
   return transactions.filter((item) => {
-    if (fixedKind && item.kind !== fixedKind) return false;
-    if (!fixedKind && filters.kind !== "all" && item.kind !== filters.kind) return false;
+    if (fixedKind && reportingKind(item) !== fixedKind) return false;
+    if (!fixedKind && filters.kind !== "all" && reportingKind(item) !== filters.kind) return false;
     if (filters.from && item.date < filters.from || filters.to && item.date > filters.to) return false;
     if (filters.accountId && item.accountId !== filters.accountId && item.destinationAccountId !== filters.accountId) return false;
     if (filters.category && (item.category || "Uncategorised") !== filters.category) return false;
@@ -287,17 +285,17 @@ export function filterTransactions(transactions: FinanceTransaction[], filters: 
 }
 export function transactionTotals(transactions: FinanceTransaction[], collections: ExpenseCollection[] = []) {
   const totals = { income: 0, expense: 0, transfer: 0 };
-  transactions.forEach((item) => { const collected = collections.filter((row) => row.transactionId === item.id && row.collected).reduce((sum, row) => sum + (row.receivedMyrAmount ?? 0), 0); totals[item.kind] += item.kind === "expense" ? (item.myrAmount ?? 0) - collected : item.myrAmount ?? 0; }); return totals;
+  transactions.forEach((item) => { const collected = collections.filter((row) => row.transactionId === item.id && row.collected).reduce((sum, row) => sum + (row.receivedMyrAmount ?? 0), 0); totals[reportingKind(item)] += isFamilyReload(item) ? -(item.myrAmount ?? 0) : item.kind === "expense" ? (item.myrAmount ?? 0) - collected : item.myrAmount ?? 0; }); return totals;
 }
 
-export function TransactionsView({ snapshot, mode, initialMonth, initialCategory, onOpenTransaction, onAddTransaction }: {
-  snapshot: Snapshot; mode: "all" | "income" | "expense"; initialMonth?: string; initialCategory?: string;
+export function TransactionsView({ snapshot, mode, initialMonth, initialCategory, initialAccountId, onOpenTransaction, onAddTransaction }: {
+  snapshot: Snapshot; mode: "all" | "income" | "expense"; initialMonth?: string; initialCategory?: string; initialAccountId?: string;
   onOpenTransaction: (transaction: FinanceTransaction) => void; onAddTransaction: () => void;
 }) {
   const initialFrom = initialMonth ? `${initialMonth}-01` : "";
   const initialTo = initialMonth ? new Date(Date.UTC(Number(initialMonth.slice(0, 4)), Number(initialMonth.slice(5, 7)), 0)).toISOString().slice(0, 10) : "";
   const [from, setFrom] = useState(initialFrom); const [to, setTo] = useState(initialTo);
-  const [accountId, setAccountId] = useState(""); const [category, setCategory] = useState(initialCategory || "");
+  const [accountId, setAccountId] = useState(initialAccountId || ""); const [category, setCategory] = useState(initialCategory || "");
   const [query, setQuery] = useState(""); const [kind, setKind] = useState<"all" | "income" | "expense" | "transfer">("all");
   const [collectionFilter, setCollectionFilter] = useState<"all" | "to_collect">("all");
   const fixedKind = mode === "all" ? null : mode;
@@ -338,32 +336,42 @@ export function TransactionDetailDialog({ open, onOpenChange, transaction, snaps
   const checkpoint = transaction.tngCheckpointId ? snapshot.tngCheckpoints.find((item) => item.id === transaction.tngCheckpointId) : null;
   const systemCard = checkpoint ? snapshot.tngCards.find((item) => item.id === checkpoint.cardId) : snapshot.tngCards.find((item) => item.accountId === transaction.accountId);
   const collection = expenseCollectionSummary(transaction, snapshot.expenseCollections);
-  return <Dialog open={open} onOpenChange={onOpenChange} title="Transaction details" description={transaction.systemManaged ? "This expense was generated from a TNG reported-balance interval." : "Review the complete ledger entry."} footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Close</Button>{transaction.systemManaged ? systemCard && <Button onClick={() => onOpenTng(systemCard.id)}>Open TNG Card</Button> : <Button onClick={() => onEdit(transaction)}>Edit transaction</Button>}</>}>
-    <dl className="transaction-details">
+  return <Dialog open={open} onOpenChange={onOpenChange} title="Transaction details" description={transaction.systemManaged ? "This family spending or reload was inferred from TNG balance checkpoints." : "Review the complete ledger entry."} footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Close</Button>{transaction.systemManaged ? systemCard && <Button onClick={() => onOpenTng(systemCard.id)}>Open TNG Card</Button> : <Button onClick={() => onEdit(transaction)}>Edit transaction</Button>}</>}>
+    <dl className={`transaction-details ${transaction.kind === "transfer" ? "transfer" : ""}`}>
       <div><dt>Type</dt><dd>{transaction.kind[0].toUpperCase() + transaction.kind.slice(1)}</dd></div>
       <div><dt>{collection.rows.length ? "Original amount" : transaction.kind === "transfer" ? "Amount sent" : "Amount"}</dt><dd className="money">{formatNativeMoney(transaction.amount, transaction.currencyCode || "MYR")}</dd></div>
       {transaction.kind === "transfer" && destination && <div><dt>Amount received</dt><dd className="money">{formatNativeMoney(transaction.destinationAmount ?? transaction.amount, transaction.destinationCurrencyCode || transaction.currencyCode)}</dd></div>}
       {collection.rows.length > 0 && <><div><dt>Collected amount</dt><dd className="money positive">{formatNativeMoney(collection.collected, transaction.currencyCode || "MYR")}</dd></div><div><dt>Net expense</dt><dd className="money">{formatNativeMoney(collection.net, transaction.currencyCode || "MYR")}</dd></div><div><dt>Still to collect</dt><dd className={`money ${collection.outstanding ? "negative" : ""}`}>{formatNativeMoney(collection.outstanding, transaction.currencyCode || "MYR")}</dd></div></>}
-      <div><dt>Date</dt><dd>{formatDate(transaction.date)}</dd></div>{transaction.effectiveAt && <div><dt>Effective time</dt><dd>{formatDateTime(transaction.effectiveAt)}</dd></div>}<div><dt>Account</dt><dd><i style={{ backgroundColor: source?.color }} />{source?.name || "Unknown account"}</dd></div>{destination && <div><dt>Destination</dt><dd><i style={{ backgroundColor: destination.color }} />{destination.name} · {destination.currencyCode}</dd></div>}{transaction.category && <div><dt>Category</dt><dd>{transaction.category}</dd></div>}<div><dt>Description</dt><dd>{transaction.description || "—"}</dd></div>
+      <div><dt>Date</dt><dd>{formatDate(transaction.date)}</dd></div><div><dt>Account</dt><dd><i style={{ backgroundColor: source?.color }} />{source?.name || "Unknown account"}</dd></div>{destination && <div><dt>Destination</dt><dd><i style={{ backgroundColor: destination.color }} />{destination.name} · {destination.currencyCode}</dd></div>}{transaction.category && <div><dt>Category</dt><dd>{transaction.category}</dd></div>}<div><dt>Description</dt><dd>{transaction.description || "—"}</dd></div>
     </dl>
     {collection.rows.length > 0 && <section className="collection-detail"><div className="collection-detail-heading"><strong>Collection status</strong>{collection.outstanding > 0 && <span>To collect {formatMoney(collection.outstanding, snapshot.settings.currency)}</span>}</div>{collection.rows.map((row) => <div className="collection-detail-row" key={row.id}><span className={`collection-status ${row.collected ? "collected" : "pending"}`} aria-hidden="true">{row.collected ? <CheckCircle2 size={17} /> : <Clock3 size={17} />}</span><span><strong>{row.personName}</strong><small>{row.collected && row.collectedDate ? `Collected ${formatDate(row.collectedDate)} into ${snapshot.accounts.find((item) => item.id === row.receivingAccountId)?.name || "account"}` : "Not collected"}</small></span><b className="money">{formatMoney(row.amount, snapshot.settings.currency)}</b></div>)}</section>}
-    {transaction.systemManaged && <div className="system-managed-note"><ShieldCheck size={18} /><div><strong>Managed by TNG Card</strong><p>Correct this amount by updating the reported balance{checkpoint ? ` from ${formatDateTime(checkpoint.effectiveAt)}` : " checkpoint"} or the underlying reload and personal activity. It cannot be edited or deleted directly.</p></div></div>}
+    {transaction.systemManaged && <div className="system-managed-note"><ShieldCheck size={18} /><div><strong>Managed by TNG Card</strong><p>Correct this amount by updating the reported balance{checkpoint ? ` from ${formatDate(checkpoint.effectiveAt.slice(0, 10))}` : " checkpoint"} or the underlying reload and personal activity. It cannot be edited or deleted directly.</p></div></div>}
   </Dialog>;
 }
 
-export function AccountsView({ snapshot, filter, onFilter, onOpenAccount, onOpenTngCard, onEditAccount, onAddAccount, onArchiveCurrency, onDeleteCurrency }: {
+export function AccountsView({ snapshot, filter, onFilter, onOpenAccount, onOpenTngCard, onEditAccount, onAddAccount, onArchiveCurrency, onDeleteCurrency, onEditCurrency }: {
   snapshot: Snapshot; filter?: AccountType; onFilter: (type?: AccountType) => void; onOpenAccount: (id: string) => void;
   onOpenTngCard: (cardId: string) => void; onEditAccount: (account: Account) => void; onAddAccount: (type?: AccountType) => void;
-  onArchiveCurrency: (code: string, archived: boolean) => void; onDeleteCurrency: (code: string) => void;
+  onArchiveCurrency: (code: string, archived: boolean) => Promise<void>; onDeleteCurrency: (code: string) => Promise<void>;
+  onEditCurrency: (code: string, input: Pick<CurrencyDefinition, "code" | "name" | "symbol">) => Promise<void>;
 }) {
   const [currenciesOpen, setCurrenciesOpen] = useState(false);
+  const [editingCurrency, setEditingCurrency] = useState<CurrencyDefinition | null>(null);
+  const [currencyDraft, setCurrencyDraft] = useState({ code: "", name: "", symbol: "" });
+  const [currencyError, setCurrencyError] = useState("");
+  const [currencyWorking, setCurrencyWorking] = useState(false);
+  async function currencyAction(action: () => Promise<void>) {
+    setCurrencyWorking(true); setCurrencyError("");
+    try { await action(); } catch (error) { setCurrencyError(error instanceof Error ? error.message : String(error)); }
+    finally { setCurrencyWorking(false); }
+  }
   const balances = balancesByAccount(snapshot);
   const visibleAccounts = snapshot.accounts.filter((account) => !account.deletedAt);
   const tngCardByAccount = new Map(snapshot.tngCards.map((card) => [card.accountId, card.id]));
   const groups = (["liquid", "investment"] as const).filter((type) => !filter || type === filter);
   return (
     <div className="page-stack">
-      <div className="page-heading inline-heading"><div><p className="eyebrow">Assets</p><h1>Accounts</h1><p>Track your cash and investments in one place.</p></div><div className="heading-actions"><Button variant="secondary" onClick={() => setCurrenciesOpen(true)}><CircleDollarSign size={16} /> Manage currencies</Button><Button onClick={() => onAddAccount(filter)}><Plus size={17} /> Add account</Button></div></div>
+      <div className="page-heading inline-heading"><div><p className="eyebrow">Assets</p><h1>Accounts</h1><p>Track your cash and investments in one place.</p></div><div className="heading-actions"><Button className="month-picker-trigger" variant="secondary" onClick={() => { setCurrencyError(""); setCurrenciesOpen(true); }}><CircleDollarSign size={16} /> Manage currencies</Button><Button onClick={() => onAddAccount(filter)}><Plus size={17} /> Add account</Button></div></div>
       <div className="filter-tabs" role="tablist" aria-label="Account type filter">
         <button className={!filter ? "active" : ""} onClick={() => onFilter()}>All</button>
         <button className={filter === "liquid" ? "active" : ""} onClick={() => onFilter("liquid")}>Liquid cash</button>
@@ -381,8 +389,15 @@ export function AccountsView({ snapshot, filter, onFilter, onOpenAccount, onOpen
           })}
         </div>
       )}
-      <Dialog open={currenciesOpen} onOpenChange={setCurrenciesOpen} title="Manage currencies" description="MYR is protected. Remove unused currencies, or archive currencies that are already used by accounts." width="lg" footer={<Button onClick={() => setCurrenciesOpen(false)}>Done</Button>}>
-        <div className="managed-category-list">{snapshot.currencies.map((item) => { const inUse = snapshot.accounts.some((account) => account.currencyCode === item.code); const protectedCurrency = item.code === "MYR"; return <div className="managed-category" key={item.code}><span><strong>{item.code} · {item.name}</strong><small>{protectedCurrency ? "Reporting currency · protected" : inUse ? item.archived ? "Used by an account · archived" : "Used by an account" : item.builtIn ? "Built in · unused" : "Custom · unused"}</small></span>{!protectedCurrency && (inUse ? <Button size="sm" variant="ghost" onClick={() => onArchiveCurrency(item.code, !item.archived)}>{item.archived ? <RotateCcw size={14} /> : <Archive size={14} />}{item.archived ? "Restore" : "Archive"}</Button> : <Button size="sm" variant="ghost" onClick={() => onDeleteCurrency(item.code)}><Trash2 size={14} /> Remove</Button>)}</div>; })}</div>
+      <Dialog open={currenciesOpen} onOpenChange={setCurrenciesOpen} title="Manage currencies" description="MYR is protected. Edit currencies, remove unused ones, or archive currencies that are in use." error={editingCurrency ? undefined : currencyError} width="lg" footer={<Button onClick={() => setCurrenciesOpen(false)}>Done</Button>}>
+        <div className="managed-category-list">{snapshot.currencies.map((item) => { const inUse = currencyInUse(snapshot, item.code); const protectedCurrency = item.code === "MYR"; return <div className="managed-category" key={item.code}><span><strong>{item.code} · {item.name}</strong><small>{protectedCurrency ? "Reporting currency · protected" : `${inUse ? "In use" : item.builtIn ? "Built in · unused" : "Custom · unused"}${item.archived ? " · archived" : ""}`}</small></span>{!protectedCurrency && <div className="managed-category-actions currency-actions"><Button type="button" size="sm" variant="ghost" aria-label={`Edit ${item.code}`} title="Edit currency" disabled={currencyWorking} onClick={() => { setEditingCurrency(item); setCurrencyDraft({ code: item.code, name: item.name, symbol: item.symbol || "" }); setCurrencyError(""); }}><Pencil size={14} /> Edit</Button>{inUse ? <Button size="sm" variant="ghost" disabled={currencyWorking} onClick={() => void currencyAction(() => onArchiveCurrency(item.code, !item.archived))}>{item.archived ? <RotateCcw size={14} /> : <Archive size={14} />}{item.archived ? "Restore" : "Archive"}</Button> : <Button size="sm" variant="ghost" className="currency-remove" disabled={currencyWorking} onClick={() => void currencyAction(() => onDeleteCurrency(item.code))}><Trash2 size={14} /> Remove</Button>}</div>}</div>; })}</div>
+      </Dialog>
+      <Dialog open={!!editingCurrency} onOpenChange={(open) => { if (!open && !currencyWorking) { setEditingCurrency(null); setCurrencyError(""); } }} title="Edit currency" description="Changing a currency code also updates its linked accounts and activity." error={currencyError} footer={<><Button variant="secondary" disabled={currencyWorking} onClick={() => { setEditingCurrency(null); setCurrencyError(""); }}>Cancel</Button><Button form="edit-currency-form" type="submit" disabled={currencyWorking}>{currencyWorking ? "Saving…" : "Save changes"}</Button></>}>
+        <form id="edit-currency-form" className="form-stack" onSubmit={(event) => { event.preventDefault(); if (editingCurrency) void currencyAction(async () => { await onEditCurrency(editingCurrency.code, currencyDraft); setEditingCurrency(null); }); }}>
+          <Field label="Currency code" htmlFor="edit-currency-code"><Input id="edit-currency-code" value={currencyDraft.code} maxLength={3} disabled={currencyWorking} onChange={(event) => setCurrencyDraft((draft) => ({ ...draft, code: event.target.value.toUpperCase() }))} /></Field>
+          <Field label="Currency name" htmlFor="edit-currency-name"><Input id="edit-currency-name" value={currencyDraft.name} disabled={currencyWorking} onChange={(event) => setCurrencyDraft((draft) => ({ ...draft, name: event.target.value }))} /></Field>
+          <Field label="Symbol (optional)" htmlFor="edit-currency-symbol"><Input id="edit-currency-symbol" value={currencyDraft.symbol} disabled={currencyWorking} onChange={(event) => setCurrencyDraft((draft) => ({ ...draft, symbol: event.target.value }))} /></Field>
+        </form>
       </Dialog>
     </div>
   );
@@ -447,14 +462,19 @@ export function AccountDetailView({ snapshot, account, onBack, onEdit, onUpdateV
 }
 
 export function TngCardView({ snapshot, selectedCardId, onSelectCard, month, onMonthChange, onSetup, onUpdateBalance, onReload, onAddExpense,
-  onEditTransaction, onOpenTransaction, onEditCheckpoint, onDeleteCheckpoint }: {
+  onEditTransaction, onOpenTransaction, onEditCheckpoint, onDeleteCheckpoint, onDeleteCard, onAllActivities }: {
   snapshot: Snapshot; selectedCardId: string | null; onSelectCard: (id: string) => void;
   month: string; onMonthChange: (value: string) => void; onSetup: () => void;
   onUpdateBalance: () => void; onReload: () => void; onAddExpense: () => void;
   onEditTransaction: (item: FinanceTransaction) => void; onEditCheckpoint: (item: TngCheckpoint) => void;
   onOpenTransaction: (item: FinanceTransaction) => void;
   onDeleteCheckpoint: (item: TngCheckpoint) => void;
+  onDeleteCard: (accountId: string) => Promise<void>; onAllActivities: (accountId: string) => void;
 }) {
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   if (!snapshot.tngCards.length) return <div className="page-stack tng-width">
     <div className="page-heading"><p className="eyebrow">Shared card</p><h1>TNG Card</h1><p>Name your card and start from a balance you have actually checked.</p></div>
     <Card><EmptyState icon={CreditCard} title="Set a balance baseline" body="Family usage is inferred only between future reported balances." action={<Button onClick={onSetup}><Plus size={16} /> Set up TNG Card</Button>} /></Card>
@@ -462,7 +482,7 @@ export function TngCardView({ snapshot, selectedCardId, onSelectCard, month, onM
   const card = snapshot.tngCards.find((item) => item.id === selectedCardId) || snapshot.tngCards[0];
   const accountId = card.accountId;
   const account = snapshot.accounts.find((item) => item.id === accountId)!;
-  const checkpoints = snapshot.tngCheckpoints.filter((item) => item.cardId === card.id).sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt));
+  const checkpoints = snapshot.tngCheckpoints.filter((item) => item.cardId === card.id).sort((a, b) => checkpointOrder(b).localeCompare(checkpointOrder(a)));
   const last = checkpoints[0];
   const calculated = balancesByAccount(snapshot)[accountId];
   const intervals = analyzeTngCard(snapshot, card.id);
@@ -470,26 +490,37 @@ export function TngCardView({ snapshot, selectedCardId, onSelectCard, month, onM
   const monthTransactions = snapshot.transactions.filter((item) => item.date.startsWith(month));
   const reloads = monthTransactions.filter((item) => item.kind === "transfer" && item.destinationAccountId === accountId).reduce((sum, item) => sum + (item.destinationAmount ?? item.amount), 0);
   const personal = monthTransactions.filter((item) => item.kind === "expense" && item.accountId === accountId && !item.systemManaged).reduce((sum, item) => sum + item.amount, 0);
-  const family = monthTransactions.filter((item) => item.kind === "expense" && item.accountId === accountId && item.systemManaged).reduce((sum, item) => sum + item.amount, 0);
+  const family = monthTransactions.filter((item) => item.accountId === accountId && item.systemManaged).reduce((sum, item) => sum + (isFamilyReload(item) ? -item.amount : item.amount), 0);
   const accountMap = Object.fromEntries(snapshot.accounts.map((item) => [item.id, item]));
   const activity = snapshot.transactions.filter((item) => item.accountId === accountId || item.destinationAccountId === accountId)
-    .sort((a, b) => `${transactionEffectiveAt(b)}|${b.createdAt}`.localeCompare(`${transactionEffectiveAt(a)}|${a.createdAt}`));
+    .sort((a, b) => `${b.date}|${b.createdAt}`.localeCompare(`${a.date}|${a.createdAt}`));
+  const checkpointRow = (checkpoint: TngCheckpoint, showLabels = false) => {
+    const interval = intervalByCheckpoint.get(checkpoint.id);
+    return <div className="checkpoint-row" key={checkpoint.id}><div><strong className="money">{formatNativeMoney(checkpoint.reportedBalance, "MYR")}</strong><span>{formatDate(checkpoint.effectiveAt.slice(0, 10))}</span>
+      <small>{!interval ? "Baseline" : interval.familySpending < 0 ? `${formatNativeMoney(-interval.familySpending, "MYR")} family reload · offsets family spending` : `${formatNativeMoney(interval.familySpending, "MYR")} inferred family spending`}</small>
+    </div><div className="checkpoint-actions">
+      <Button type="button" variant="ghost" size={showLabels ? "sm" : "icon"} className={showLabels ? undefined : "category-icon-action"} title="Edit checkpoint" aria-label={`Edit checkpoint ${formatDate(checkpoint.effectiveAt.slice(0, 10))}`} onClick={() => onEditCheckpoint(checkpoint)}><Pencil size={16} />{showLabels && "Edit"}</Button>
+      <Button type="button" variant="ghost" size={showLabels ? "sm" : "icon"} className={showLabels ? "category-icon-action-remove" : "category-icon-action category-icon-action-remove"} title="Delete checkpoint" aria-label={`Delete checkpoint ${formatDate(checkpoint.effectiveAt.slice(0, 10))}`} disabled={checkpoints.length === 1} onClick={() => onDeleteCheckpoint(checkpoint)}><Trash2 size={16} />{showLabels && "Delete"}</Button>
+    </div></div>;
+  };
   return <div className="page-stack tng-width">
     <div className="page-heading dashboard-heading"><div><p className="eyebrow">Shared cards</p><h1>TNG Card</h1><p>Each card has its own balance checkpoints, activity, and inferred family usage.</p></div><div className="heading-actions"><MonthPicker value={month} onChange={onMonthChange} label="TNG month" /><Button onClick={onSetup}><Plus size={16} /> Add card</Button></div></div>
     <div className="card-switcher" role="tablist" aria-label="TNG cards">{snapshot.tngCards.map((item) => { const cardAccount = snapshot.accounts.find((account) => account.id === item.accountId); return <button type="button" role="tab" aria-selected={item.id === card.id} className={item.id === card.id ? "active" : ""} key={item.id} onClick={() => onSelectCard(item.id)}><CreditCard size={16} /><span>{cardAccount?.name || "TNG Card"}</span></button>; })}</div>
-    <div className="selected-card-title"><div><p className="eyebrow">Selected card</p><h2>{account.name}</h2></div></div>
-    <div className="tng-balance-grid">
-      <Card className="reported-balance"><span className="stat-top"><span>Last reported balance</span><CreditCard size={18} /></span><strong className="money stat-value">{formatMoney(last.reportedBalance, snapshot.settings.currency)}</strong><span className="stat-hint">Checked {formatDateTime(last.effectiveAt)}</span></Card>
-      <Card className="calculated-balance"><span className="stat-top"><span>Calculated from activity</span><RefreshCw size={18} /></span><strong className="money stat-value">{formatMoney(calculated, snapshot.settings.currency)}</strong><span className="stat-hint">Includes all recorded account movements</span></Card>
-      <div className="tng-actions"><Button onClick={onUpdateBalance}><RefreshCw size={16} /> Update balance</Button><Button variant="secondary" onClick={onReload}><ArrowDownLeft size={16} /> Reload card</Button><Button variant="secondary" onClick={onAddExpense}><ArrowUpRight size={16} /> Add my expense</Button></div>
+    <div className="account-hero tng-hero" style={{ backgroundColor: account.color, borderColor: account.color, color: accountTextColor(account.color) }}>
+      <div className="tng-hero-header"><span className="type-pill">TNG CARD</span><Button variant="secondary" size="sm" onClick={() => { setDeleteError(""); setDeleteOpen(true); }}><Trash2 size={16} /> Delete card</Button></div>
+      <div><h1>{account.name}</h1><p>Current balance</p><strong className="money hero-balance">{formatNativeMoney(calculated, "MYR")}</strong></div>
+      <div className="hero-actions"><Button variant="secondary" onClick={onReload}><Plus size={16} /> Reload card</Button><Button variant="secondary" onClick={onAddExpense}><ReceiptText size={16} /> Add my expense</Button><Button onClick={onUpdateBalance}><RefreshCw size={16} /> Update balance</Button></div>
     </div>
-    <p className="checkpoint-caveat"><Clock3 size={16} /> Family usage is known only for the interval ending at the latest checkpoint. No usage since {formatDateTime(last.effectiveAt)} is implied.</p>
-    <section><div className="section-title"><div><p className="eyebrow">{monthLabel(month)}</p><h2>Card movement</h2></div></div><div className="cashflow-grid"><Card className="flow-card income"><span className="flow-icon"><FortuneIcon kind="income" /></span><div><span>Reloads</span><strong className="money">{formatMoney(reloads, snapshot.settings.currency)}</strong></div></Card><Card className="flow-card expense"><span className="flow-icon"><FortuneIcon kind="expense" /></span><div><span>My spending</span><strong className="money">{formatMoney(personal, snapshot.settings.currency)}</strong></div></Card><Card className="flow-card family"><span className="flow-icon"><FortuneIcon kind="family" /></span><div><span>Inferred family spending</span><strong className="money">{formatMoney(family, snapshot.settings.currency)}</strong></div></Card></div></section>
-    {intervals.some((item) => item.status !== "reconciled") && <div className="interval-alerts" role="status">{intervals.filter((item) => item.status !== "reconciled").map((interval) => <div className="interval-alert" key={interval.checkpoint.id}><AlertTriangle size={18} /><div><strong>{interval.status === "invalid" ? `Unresolved discrepancy: ${formatMoney(interval.discrepancy, snapshot.settings.currency)}` : "Exact transaction time needed"}</strong><p>{interval.status === "invalid" ? `The reported balance at ${formatDateTime(interval.checkpoint.effectiveAt)} is higher than the prior balance and recorded net movements allow. No family expense is shown for this interval.` : `One or more date-only movements share a checkpoint day. Edit them and choose a time before or after the balance update; no family expense is shown until then.`}</p>{interval.ambiguousTransactionIds.map((id) => { const item = snapshot.transactions.find((transaction) => transaction.id === id); return item ? <Button key={id} size="sm" variant="secondary" onClick={() => onEditTransaction(item)}>Set time for {item.description || item.category || "transaction"}</Button> : null; })}</div></div>)}</div>}
+    <p className="checkpoint-caveat"><Clock3 size={16} /> Family spending is inferred through {formatDate(last.effectiveAt.slice(0, 10))}. A balance higher than expected means a family reload; a lower balance means family spending.</p>
+    <section><div className="section-title"><div><p className="eyebrow">{monthLabel(month)}</p><h2>Card movement</h2></div></div><div className="cashflow-grid"><Card className="flow-card income"><span className="flow-icon"><FortuneIcon kind="income" /></span><div><span>My reloads</span><strong className="money">{formatMoney(reloads, snapshot.settings.currency)}</strong></div></Card><Card className="flow-card expense"><span className="flow-icon"><FortuneIcon kind="expense" /></span><div><span>My spending</span><strong className="money">{formatMoney(personal, snapshot.settings.currency)}</strong></div></Card><Card className="flow-card family"><span className="flow-icon"><FortuneIcon kind="family" /></span><div><span>Inferred family spending</span><strong className="money">{formatMoney(family, snapshot.settings.currency)}</strong></div></Card></div></section>
     <div className="tng-columns">
-      <Card className="panel"><div className="panel-header"><div><p className="eyebrow">Reported balances</p><h2>Checkpoint history</h2></div></div><div className="checkpoint-list">{checkpoints.map((checkpoint, index) => { const interval = intervalByCheckpoint.get(checkpoint.id); return <div className="checkpoint-row" key={checkpoint.id}><div><strong className="money">{formatMoney(checkpoint.reportedBalance, snapshot.settings.currency)}</strong><span>{formatDateTime(checkpoint.effectiveAt)}</span>{interval && <small className={interval.status === "reconciled" ? "positive" : "negative"}>{interval.status === "reconciled" ? interval.familySpending ? `${formatMoney(interval.familySpending, snapshot.settings.currency)} family usage · interval ${formatDateTime(interval.previous.effectiveAt)} to ${formatDateTime(interval.checkpoint.effectiveAt)}` : "Reconciled · no family usage" : interval.status === "ambiguous" ? "Needs transaction placement" : "Unresolved discrepancy"}</small>}{!interval && <small>Baseline · no earlier spending inferred</small>}</div><div className="checkpoint-actions"><Button size="sm" variant="ghost" onClick={() => onEditCheckpoint(checkpoint)}>Edit</Button><Button size="sm" variant="ghost" onClick={() => onDeleteCheckpoint(checkpoint)} disabled={checkpoints.length === 1}>Delete</Button></div></div>; })}</div></Card>
-      <Card className="panel"><div className="panel-header"><div><p className="eyebrow">Card ledger</p><h2>Activity</h2></div></div>{activity.length ? <div className="transaction-list">{activity.map((item) => <TransactionRow key={item.id} transaction={item} accounts={accountMap} currency={snapshot.settings.currency} collections={snapshot.expenseCollections} perspectiveAccountId={accountId} onClick={() => onOpenTransaction(item)} />)}</div> : <EmptyState title="No activity since setup" body="Reloads, personal expenses, refunds, and inferred family usage will appear here." />}</Card>
+      <Card className="panel"><div className="panel-header"><div><p className="eyebrow">Balance updates</p><h2>Checkpoint history</h2></div>{checkpoints.length > 4 && <Button className="recent-view" variant="secondary" size="sm" onClick={() => setHistoryOpen(true)}>All checkpoints <ChevronRight size={14} /></Button>}</div><div className="checkpoint-list">{checkpoints.slice(0, 4).map((checkpoint) => checkpointRow(checkpoint))}</div></Card>
+      <Card className="panel"><div className="panel-header"><div><p className="eyebrow">Card ledger</p><h2>Activity</h2></div>{activity.length > 5 && <Button className="recent-view" variant="secondary" size="sm" onClick={() => onAllActivities(accountId)}>All activities <ChevronRight size={14} /></Button>}</div>{activity.length ? <div className="transaction-list">{activity.slice(0, 5).map((item) => <TransactionRow key={item.id} transaction={item} accounts={accountMap} currency={snapshot.settings.currency} collections={snapshot.expenseCollections} perspectiveAccountId={accountId} onClick={() => onOpenTransaction(item)} />)}</div> : <EmptyState title="No activity since setup" body="Reloads, personal expenses, refunds, and inferred family usage will appear here." />}</Card>
     </div>
+    <Dialog open={historyOpen} onOpenChange={setHistoryOpen} title="Checkpoint history" description={account.name} width="lg" footer={<Button variant="secondary" onClick={() => setHistoryOpen(false)}>Close</Button>}><div className="checkpoint-list">{checkpoints.map((checkpoint) => checkpointRow(checkpoint, true))}</div></Dialog>
+    <Dialog open={deleteOpen} onOpenChange={(open) => !deleting && setDeleteOpen(open)} title={`Delete ${account.name}?`} description="Review what will be removed before continuing." error={deleteError} width="sm" footer={<><Button variant="secondary" disabled={deleting} onClick={() => setDeleteOpen(false)}>Cancel</Button><Button variant="danger" disabled={deleting} onClick={async () => { setDeleting(true); try { await onDeleteCard(accountId); setDeleteOpen(false); } catch (error) { setDeleteError(error instanceof Error ? error.message : "Could not delete the card."); } finally { setDeleting(false); } }}>{deleting ? "Deleting…" : "Delete card"}</Button></>}>
+      <div className="checkpoint-caveat"><AlertTriangle size={20} className="mt-0.5 shrink-0" /><div><strong>This will delete the card, its checkpoints, income, expenses, and collections.</strong><p className="mt-2">Linked transfers are preserved. Export a backup first if you may need to recover this card.</p></div></div>
+    </Dialog>
   </div>;
 }
 
@@ -498,9 +529,9 @@ export function BackupView({ snapshot, pendingBackup, onExport, onChooseRestore,
 }) {
   return (
     <div className="page-stack settings-width">
-      <div className="page-heading"><p className="eyebrow">Preferences & data</p><h1>Settings</h1><p>Manage app security and backups. Account currencies are managed from the Accounts page.</p></div>
+      <div className="page-heading"><p className="eyebrow">Preferences & data</p><h1>Settings</h1><p>Manage app security and backups.</p></div>
       <Card className="settings-card"><div className="settings-icon"><ShieldCheck size={21} /></div><div className="settings-copy"><h2>App password</h2><p>Change the local password used to unlock Qian. The current password is required.</p></div><Button variant="secondary" onClick={onChangePassword}>Change password</Button></Card>
-      <div className="backup-grid"><Card className="backup-card"><div className="backup-icon"><Download size={22} /></div><h2>Export a backup</h2><p>Save all accounts, transactions, collections, valuations, categories, and TNG checkpoints in one versioned JSON file.</p><dl><div><dt>Accounts</dt><dd>{snapshot.accounts.length}</dd></div><div><dt>Transactions</dt><dd>{snapshot.transactions.length}</dd></div><div><dt>Collections</dt><dd>{snapshot.expenseCollections.length}</dd></div><div><dt>Categories</dt><dd>{snapshot.categories.length}</dd></div><div><dt>TNG cards</dt><dd>{snapshot.tngCards.length}</dd></div><div><dt>TNG checkpoints</dt><dd>{snapshot.tngCheckpoints.length}</dd></div></dl><Button onClick={onExport}><Download size={16} /> Export complete backup</Button></Card><Card className="backup-card"><div className="backup-icon muted"><Upload size={22} /></div><h2>Restore a backup</h2><p>The file is fully validated before you are asked to replace your current data.</p><div className="safety-note"><ShieldCheck size={18} /><span>Invalid files cannot modify the live database.</span></div><Button variant="secondary" onClick={onChooseRestore}><Upload size={16} /> Choose backup file</Button></Card></div>
+      <div className="backup-grid"><Card className="backup-card"><div className="backup-icon"><Download size={22} /></div><h2>Export a backup</h2><p>Save all accounts, transactions, collections, valuations, categories, and TNG checkpoints in one versioned JSON file.</p><dl><div><dt>Accounts</dt><dd>{snapshot.accounts.length}</dd></div><div><dt>Transactions</dt><dd>{snapshot.transactions.length}</dd></div><div><dt>Collections</dt><dd>{snapshot.expenseCollections.length}</dd></div><div><dt>Categories</dt><dd>{snapshot.categories.length}</dd></div><div><dt>TNG cards</dt><dd>{snapshot.tngCards.length}</dd></div><div><dt>TNG checkpoints</dt><dd>{snapshot.tngCheckpoints.length}</dd></div></dl><Button variant="secondary" onClick={onExport}><Download size={16} /> Export complete backup</Button></Card><Card className="backup-card"><div className="backup-icon muted"><Upload size={22} /></div><h2>Restore a backup</h2><p>The file is fully validated before you are asked to replace your current data.</p><div className="safety-note"><ShieldCheck size={18} /><span>Invalid files cannot modify the live database.</span></div><Button variant="secondary" onClick={onChooseRestore}><Upload size={16} /> Choose backup file</Button></Card></div>
       <Card className="data-location"><Landmark size={19} /><div><strong>Live data location</strong><code>data/qian.db</code><p>The folder is created on first desktop launch and excluded from Git.</p></div></Card>
       <Dialog open={!!pendingBackup} onOpenChange={(open) => !open && onCancelRestore()} title="Replace all current data?" description="This action cannot be undone unless you already have a backup." width="sm" footer={<><Button variant="secondary" onClick={onCancelRestore}>Cancel</Button><Button variant="danger" onClick={onConfirmRestore}>Replace and restore</Button></>}>
         {pendingBackup && <div className="restore-summary"><div className="confirm-icon"><RefreshCw size={22} /></div><p>This validated backup contains <strong>{pendingBackup.data.accounts.length} accounts</strong> and <strong>{pendingBackup.data.transactions.length} transactions</strong>. Your current database will be replaced. Export it first if you may need it later.</p></div>}

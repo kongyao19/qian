@@ -61,7 +61,7 @@ export function validateTransaction(input: TransactionInput, accountIds: Set<str
   if (!Number.isSafeInteger(input.amount) || input.amount <= 0) throw new Error("Amount must be greater than zero.");
   if (!accountIds.has(input.accountId)) throw new Error("Choose a valid account.");
   if (!datePattern.test(input.date)) throw new Error("Choose a valid date.");
-  if (input.effectiveAt !== null && !dateTimePattern.test(input.effectiveAt)) throw new Error("Choose a valid effective date and time.");
+  if (input.effectiveAt !== null && !datePattern.test(input.effectiveAt) && !dateTimePattern.test(input.effectiveAt)) throw new Error("Choose a valid effective date and time.");
   if (input.effectiveAt && !input.effectiveAt.startsWith(input.date)) throw new Error("The reporting date must match the effective time.");
   if (input.kind === "transfer") {
     if (!input.destinationAccountId || !accountIds.has(input.destinationAccountId)) {
@@ -105,7 +105,7 @@ export function validateTngCheckpoint(input: TngCheckpointInput): void {
   if (!Number.isSafeInteger(input.reportedBalance) || input.reportedBalance < 0) {
     throw new Error("Reported balance must be zero or more.");
   }
-  if (!dateTimePattern.test(input.effectiveAt)) throw new Error("Choose a valid balance date and time.");
+  if (!datePattern.test(input.effectiveAt) && !dateTimePattern.test(input.effectiveAt)) throw new Error("Choose a valid date.");
 }
 
 function legacyCategory(id: string, name: string, kind: "expense" | "income", createdAt: string): Category {
@@ -191,6 +191,7 @@ export function upgradeBackup(value: unknown): unknown {
     }));
     candidate.version = 8;
   }
+  if (candidate.version === 8) candidate.version = 9;
   return candidate;
 }
 
@@ -198,7 +199,7 @@ export function validateBackup(value: unknown): QianBackup {
   const upgraded = upgradeBackup(value);
   if (!upgraded || typeof upgraded !== "object") throw new Error("This file is not a Qian backup.");
   const backup = upgraded as QianBackup;
-  if (backup.format !== "qian-backup" || backup.version !== 8 || !backup.data) {
+  if (backup.format !== "qian-backup" || backup.version !== 9 || !backup.data) {
     throw new Error("This backup format is not supported.");
   }
   const data = backup.data as Snapshot;
@@ -240,15 +241,13 @@ export function validateBackup(value: unknown): QianBackup {
     cardIds.add(card.id);
   }
   const checkpointIds = new Set<string>();
-  const checkpointTimes = new Set<string>();
   for (const checkpoint of data.tngCheckpoints) {
     validateTngCheckpoint(checkpoint);
-    const timeKey = `${checkpoint.cardId}:${checkpoint.effectiveAt}`;
-    if (!checkpoint.id || checkpointIds.has(checkpoint.id) || !cardIds.has(checkpoint.cardId) || checkpointTimes.has(timeKey)) {
+    if (!checkpoint.id || checkpointIds.has(checkpoint.id) || !cardIds.has(checkpoint.cardId)) {
       throw new Error("The backup contains duplicate TNG checkpoints.");
     }
     if (typeof checkpoint.createdAt !== "string" || typeof checkpoint.updatedAt !== "string") throw new Error("The backup has invalid checkpoint timestamps.");
-    checkpointIds.add(checkpoint.id); checkpointTimes.add(timeKey);
+    checkpointIds.add(checkpoint.id);
   }
   for (const card of data.tngCards) if (!data.tngCheckpoints.some((item) => item.cardId === card.id)) throw new Error("Each TNG card needs a baseline checkpoint.");
 
@@ -266,14 +265,14 @@ export function validateBackup(value: unknown): QianBackup {
     if (typeof transaction.systemManaged !== "boolean" || typeof transaction.createdAt !== "string" || typeof transaction.updatedAt !== "string") {
       throw new Error("The backup has invalid transaction metadata.");
     }
-    if (transaction.kind !== "transfer") {
+    if (transaction.kind !== "transfer" && !transaction.systemManaged) {
       const key = `${transaction.kind}:${transaction.category!.trim().toLocaleLowerCase()}`;
       if (!categoryNames.has(key)) throw new Error("The backup transaction refers to a missing category.");
     }
     if (transaction.systemManaged) {
       const checkpoint = data.tngCheckpoints.find((item) => item.id === transaction.tngCheckpointId);
       const card = checkpoint ? data.tngCards.find((item) => item.id === checkpoint.cardId) : null;
-      if (!card || transaction.accountId !== card.accountId || transaction.kind !== "expense"
+      if (!card || transaction.accountId !== card.accountId || (transaction.kind !== "expense" && transaction.kind !== "income")
           || transaction.category !== FAMILY_USAGE_CATEGORY || !transaction.tngCheckpointId
           || !checkpointIds.has(transaction.tngCheckpointId) || generatedCheckpoints.has(transaction.tngCheckpointId)
           || !transaction.intervalStart || !transaction.intervalEnd) {
