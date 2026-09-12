@@ -17,7 +17,7 @@ import {
   type TransactionInput,
   type ValuationInput,
 } from "./types";
-import { defaultCurrencies, toMyr } from "./currency";
+import { accountCurrency, defaultCurrencies, toMyr } from "./currency";
 
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const dateTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/;
@@ -77,7 +77,18 @@ export function validateTransaction(input: TransactionInput, accountIds: Set<str
   if (input.destinationCurrencyCode !== undefined && input.destinationCurrencyCode !== null && !/^[A-Z]{3}$/.test(input.destinationCurrencyCode)) throw new Error("Choose a valid destination currency.");
 }
 
-export function validateExpenseCollections(input: TransactionInput, collections: ExpenseCollectionInput[], accountIds: Set<string>): void {
+export function collectionReceivingAccounts(snapshot: Snapshot, currencyCode: string, historical = false) {
+  const tngIds = new Set(snapshot.tngCards.map((card) => card.accountId));
+  return snapshot.accounts.filter((account) => account.type === "liquid" && (historical || !account.deletedAt)
+    && !tngIds.has(account.id) && !!accountCurrency(account, currencyCode));
+}
+
+export function validateExpenseCollections(input: TransactionInput, collections: ExpenseCollectionInput[], snapshot: Snapshot, options: { historical?: boolean; allowLegacy?: boolean } = {}): void {
+  if (!collections.length) return;
+  if (!options.allowLegacy && snapshot.tngCards.some((card) => card.accountId === input.accountId)) throw new Error("TNG expenses cannot have collections.");
+  const currencyCode = input.currencyCode || snapshot.accounts.find((account) => account.id === input.accountId)?.currencyCode || "MYR";
+  const accounts = options.allowLegacy ? snapshot.accounts.filter((account) => account.type === "liquid") : collectionReceivingAccounts(snapshot, currencyCode, options.historical);
+  const accountIds = new Set(accounts.map((account) => account.id));
   if (collections.length && input.kind !== "expense") throw new Error("Remove collection rows before changing the transaction type.");
   const ids = new Set<string>(); let total = 0;
   for (const row of collections) {
@@ -87,8 +98,10 @@ export function validateExpenseCollections(input: TransactionInput, collections:
     if (row.personName.trim().length > 80) throw new Error("Collection names can contain at most 80 characters.");
     if (!Number.isSafeInteger(row.amount) || row.amount <= 0) throw new Error("Every collection amount must be greater than zero.");
     total += row.amount;
+    if (!options.allowLegacy && row.collected && row.receivedCurrencyCode && row.receivedCurrencyCode !== currencyCode) throw new Error("Collections must use the same currency as the expense.");
+    if (!options.allowLegacy && row.collected && row.receivedAmount != null && row.receivedAmount !== row.amount) throw new Error("The received amount must equal the collection amount.");
     if (row.collected && (!row.receivingAccountId || !accountIds.has(row.receivingAccountId) || !row.collectedDate || !datePattern.test(row.collectedDate))) {
-      throw new Error("Choose a valid receiving account and collection date.");
+      throw new Error("Choose a non-TNG receiving account with the expense currency and a valid collection date.");
     }
     if (!row.collected && (row.receivingAccountId !== null || row.collectedDate !== null)) throw new Error("An uncollected row cannot contain receipt details.");
   }
@@ -195,7 +208,7 @@ export function upgradeBackup(value: unknown): unknown {
   return candidate;
 }
 
-export function validateBackup(value: unknown): QianBackup {
+export function validateBackup(value: unknown, options: { allowLegacyCollections?: boolean } = {}): QianBackup {
   const upgraded = upgradeBackup(value);
   if (!upgraded || typeof upgraded !== "object") throw new Error("This file is not a Qian backup.");
   const backup = upgraded as QianBackup;
@@ -287,7 +300,7 @@ export function validateBackup(value: unknown): QianBackup {
     const transaction = data.transactions.find((item) => item.id === collection.transactionId);
     if (!collection.id || collectionIds.has(collection.id) || !transaction || transaction.kind !== "expense" || transaction.systemManaged) throw new Error("The backup has an invalid expense collection.");
     if (typeof collection.createdAt !== "string" || typeof collection.updatedAt !== "string" || typeof collection.collected !== "boolean") throw new Error("The backup has invalid collection metadata.");
-    validateExpenseCollections(transaction, [collection], new Set(data.accounts.filter((item) => item.type === "liquid").map((item) => item.id))); collectionIds.add(collection.id);
+    collectionIds.add(collection.id);
     if (collection.collected) {
       const receiving = data.accounts.find((item) => item.id === collection.receivingAccountId);
       if (!receiving || !Number.isSafeInteger(collection.receivedAmount) || (collection.receivedAmount ?? 0) <= 0
@@ -298,7 +311,7 @@ export function validateBackup(value: unknown): QianBackup {
     }
   }
   for (const transaction of data.transactions.filter((item) => item.kind === "expense")) {
-    validateExpenseCollections(transaction, data.expenseCollections.filter((item) => item.transactionId === transaction.id), new Set(data.accounts.filter((item) => item.type === "liquid").map((item) => item.id)));
+    validateExpenseCollections(transaction, data.expenseCollections.filter((item) => item.transactionId === transaction.id), data, { historical: true, allowLegacy: options.allowLegacyCollections });
   }
   const valuationIds = new Set<string>();
   for (const valuation of data.valuations) {

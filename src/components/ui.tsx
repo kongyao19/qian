@@ -1,6 +1,6 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { AlertCircle, X } from "lucide-react";
-import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { AlertCircle, Eye, EyeOff, X } from "lucide-react";
+import { forwardRef, useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { cn } from "../lib/utils";
 
 export function Button({ className, variant = "primary", size = "md", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -123,12 +123,22 @@ export const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function
     }} />;
 });
 
-export function Select({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select className={cn("field select-field", className)} {...props}>{children}</select>;
-}
 
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return <textarea className={cn("field min-h-20 resize-none", className)} {...props} autoComplete="off" />;
+}
+
+export function PasswordInput(props: Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
+  const [visible, setVisible] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const showToggle = focused && !props.disabled && !!String(props.value ?? "").length;
+  useEffect(() => { if (!props.value || props.disabled) setVisible(false); }, [props.value, props.disabled]);
+  return <div className="password-field" onFocus={() => setFocused(true)} onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) { setFocused(false); setVisible(false); }
+  }}><Input {...props} type={visible ? "text" : "password"} />
+    <button type="button" tabIndex={-1} disabled={!showToggle} aria-hidden={!showToggle} style={{ visibility: showToggle ? "visible" : "hidden" }} aria-label={visible ? "Hide password" : "Show password"} aria-controls={props.id} aria-pressed={visible}
+      onMouseDown={(event) => event.preventDefault()} onClick={() => setVisible((value) => !value)}><EyeOff size={17} style={{ display: visible ? undefined : "none" }} /><Eye size={17} style={{ display: visible ? "none" : undefined }} /></button>
+  </div>;
 }
 
 export function Field({ label, htmlFor, error, hint, children }: {
@@ -143,12 +153,34 @@ export function Field({ label, htmlFor, error, hint, children }: {
   );
 }
 
+function handleDialogTab(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+  const dialog = event.currentTarget;
+  const target = event.target as HTMLElement;
+  // Portalled child dialogs own their own focus order.
+  if (target.closest(".dialog-content") !== dialog) return;
+  const controls = Array.from(dialog.querySelectorAll<HTMLElement>("input, textarea, select, button, a[href], [tabindex]"))
+    .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length > 0
+      && getComputedStyle(element).visibility !== "hidden" && !element.closest(".category-popover, .date-popover"));
+  if (!controls.length) { event.preventDefault(); return; }
+  // An open picker is one form control; its arrows and options use their own keyboard navigation.
+  const anchor = target.closest(".date-picker")?.querySelector<HTMLElement>(".date-trigger")
+    || target.closest(".category-picker")?.querySelector<HTMLElement>('[role="combobox"]') || target;
+  const index = controls.indexOf(anchor);
+  const next = index < 0 ? (event.shiftKey ? controls.length - 1 : 0)
+    : (index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length;
+  event.preventDefault();
+  event.stopPropagation();
+  // Move focus before blur-driven updates can remove a reveal button or picker option.
+  controls[next].focus();
+}
+
 export function Dialog({ open, onOpenChange, title, description, children, footer, error, width = "md" }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
   description?: string;
-  children: ReactNode;
+  children?: ReactNode;
   footer?: ReactNode;
   error?: ReactNode;
   width?: "sm" | "md" | "lg";
@@ -157,7 +189,7 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="dialog-overlay" />
-        <DialogPrimitive.Content className={cn("dialog-content", width === "sm" && "max-w-md", width === "lg" && "max-w-2xl")}>
+        <DialogPrimitive.Content onKeyDownCapture={handleDialogTab} className={cn("dialog-content", width === "sm" && "max-w-md", width === "lg" && "max-w-2xl")}>
           <div className="dialog-header">
             <div>
               <DialogPrimitive.Title className="dialog-title">{title}</DialogPrimitive.Title>
@@ -167,7 +199,7 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
               <Button variant="ghost" size="icon" aria-label="Close dialog"><X size={18} /></Button>
             </DialogPrimitive.Close>
           </div>
-          <div className="dialog-body">{children}</div>
+          {children && <div className="dialog-body">{children}</div>}
           {error && <div className="dialog-alert" role="alert" aria-live="assertive"><AlertCircle size={17} /><span>{error}</span></div>}
           {footer && <div className="dialog-footer">{footer}</div>}
         </DialogPrimitive.Content>

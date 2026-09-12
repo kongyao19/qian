@@ -21,7 +21,7 @@ Qian is a private, offline personal-finance desktop app for Windows. It tracks l
 
 The desktop database is created at `data/qian.db`. The path is intentionally anchored to this repository at compile time, so no live financial data is written to an app-data or cloud folder. `data/` is ignored by Git.
 
-The local app password configuration is stored separately at `data/auth.json`. Qian requires the password again on every launch and before opening the data store. The password is never stored directly: the file contains a salted Argon2 hash. There is deliberately no recovery bypass, and the app-access lock is not database encryption.
+App password protection is optional and recommended. Without a password, every launch offers setup or Continue without password. With a password, every launch requires sign-in; skipping cannot bypass it. Settings supports adding, changing, or removing protection, with the current password required for changes or removal. Configuration lives at `data/auth.json` as a salted Argon2 hash, never a plaintext password. The app-access lock is not database encryption.
 
 ## Prerequisites (Windows)
 
@@ -62,12 +62,12 @@ For source-only development verification, run `npm test`, `npm run build`, and `
 
 Open **Backup** in the sidebar.
 
-- **Export complete backup** saves a readable `.json` file containing every currency, account rate, transaction conversion snapshot, valuation, category, TNG card, balance checkpoint, and setting.
+- **Export backup** saves a `.json` file containing every currency, account rate, transaction conversion snapshot, valuation, category, TNG card, balance checkpoint, and setting. With app protection enabled, the backup is encrypted with the current password. Without protection, export goes straight to Save As and produces a readable, password-free file. The file picker labels this type `.qian`; the actual extension remains `.json`. Account counts exclude deleted accounts; only deleted records required by historical references are retained in the file.
 - **Choose backup file** validates its format, IDs, references, amount rules, account rules, and currency before showing a replacement confirmation.
 - Restore replaces the database in one transaction. If validation or saving fails, existing data remains intact.
-- Backups contain financial data but do not contain, replace, or remove the current app password.
+- Protected backups require their export-time password and adopt it as the app password on restore. Password-free backups skip the password prompt and remove app protection on restore. Both require confirmation before replacing current data. Changing or removing app protection does not change existing backups.
 
-Keep backup files somewhere separate from this repository if they need to survive loss of the project folder. Backups contain financial information and are not encrypted.
+Keep backup files somewhere separate from this repository if they need to survive loss of the project folder. Anyone with a password-free backup can read its financial data. Keep protected backups’ export-time passwords safe too.
 
 ## Architecture
 

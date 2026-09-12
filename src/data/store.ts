@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { newId } from "../lib/utils";
-import { requireUnlocked } from "./auth";
+import { adoptBackupPassword, authorizeSensitiveAction, hasAppPassword, initializeAppLock, removeAppPassword, requireUnlocked } from "./auth";
+import { backupRequiresPassword, decryptBackup, parseBackup } from "./backup";
 import { reconcileTng } from "./tng";
 import type {
   Account, AccountInput, Category, CategoryInput, CurrencyDefinition, DataStore, ExpenseCollection, FinanceTransaction, QianBackup,
@@ -36,11 +37,12 @@ function addMissingCategories(snapshot: Snapshot): boolean {
   const referenced = new Set(snapshot.transactions.filter((item) => item.kind !== "transfer" && item.category)
     .map((item) => `${item.kind}:${item.category!.trim().toLocaleLowerCase()}`));
   const beforePrune = snapshot.categories.length;
-  snapshot.categories = snapshot.categories.filter((item) => !/^others?$/i.test(item.name.trim())
+  const retiredDefault = (item: Category) => /^cat_default_/.test(item.id) && /^(food|parking|supper)$/i.test(item.name.trim());
+  snapshot.categories = snapshot.categories.filter((item) => (!/^others?$/i.test(item.name.trim()) && !retiredDefault(item))
     || referenced.has(`${item.kind}:${item.name.trim().toLocaleLowerCase()}`));
   if (snapshot.categories.length !== beforePrune) changed = true;
   for (const item of snapshot.categories) {
-    if (/^others?$/i.test(item.name.trim()) && !item.hidden) { item.hidden = true; changed = true; }
+    if ((/^others?$/i.test(item.name.trim()) || retiredDefault(item)) && !item.hidden) { item.hidden = true; changed = true; }
   }
   const seen = new Set(snapshot.categories.map((item) => `${item.kind}:${item.name.toLocaleLowerCase()}`));
   const add = (name: string, kind: "expense" | "income", hidden = false) => {
@@ -80,7 +82,8 @@ abstract class SnapshotStore implements DataStore {
   protected async commit(snapshot: Snapshot) {
     addMissingCategories(snapshot);
     const reconciled = reconcileTng(snapshot);
-    validateBackup({ format: "qian-backup", version: 9, exportedAt: new Date().toISOString(), data: reconciled });
+    // Existing receipts remain intact; create/update validate all submitted collections against current rules.
+    validateBackup({ format: "qian-backup", version: 9, exportedAt: new Date().toISOString(), data: reconciled }, { allowLegacyCollections: true });
     await this.saveSnapshot(reconciled);
   }
 
@@ -251,25 +254,16 @@ abstract class SnapshotStore implements DataStore {
     if (input.kind !== "transfer") return;
     const source = snapshot.accounts.find((item) => item.id === input.accountId);
     const destination = snapshot.accounts.find((item) => item.id === input.destinationAccountId);
-    if (source && destination && input.currencyCode !== input.destinationCurrencyCode) {
+    const currencyCode = input.currencyCode || source?.currencyCode;
+    if (source && destination && currencyCode !== (input.destinationCurrencyCode || currencyCode)) {
       throw new Error("Transfers require two accounts with the same currency.");
-    }
-  }
-
-  private requireSameCurrencyCollections(snapshot: Snapshot, input: TransactionInput) {
-    if (input.kind !== "expense") return;
-    const source = snapshot.accounts.find((item) => item.id === input.accountId);
-    for (const row of input.collections || []) {
-      if (!row.collected) continue;
-      const receiving = snapshot.accounts.find((item) => item.id === row.receivingAccountId);
-      if (receiving && !accountCurrency(receiving, row.receivedCurrencyCode || input.currencyCode || source?.currencyCode || "MYR")) throw new Error("Choose a currency available on the receiving account.");
     }
   }
 
   async createTransaction(input: TransactionInput) {
     const snapshot = await this.loadSnapshot();
     const accountIds = new Set(snapshot.accounts.filter((item) => !item.deletedAt).map((item) => item.id));
-    validateTransaction(input, accountIds); validateExpenseCollections(input, input.collections || [], new Set(snapshot.accounts.filter((item) => item.type === "liquid" && !item.deletedAt).map((item) => item.id))); this.requireCategory(snapshot, input); this.requireAccountTransactionRules(snapshot, input); this.requireSameCurrencyTransfer(snapshot, input); this.requireSameCurrencyCollections(snapshot, input);
+    validateTransaction(input, accountIds); validateExpenseCollections(input, input.collections || [], snapshot); this.requireCategory(snapshot, input); this.requireAccountTransactionRules(snapshot, input); this.requireSameCurrencyTransfer(snapshot, input);
     const now = nextRecordedAt(snapshot);
     const source = snapshot.accounts.find((item) => item.id === input.accountId)!;
     const destination = snapshot.accounts.find((item) => item.id === input.destinationAccountId);
@@ -301,8 +295,8 @@ abstract class SnapshotStore implements DataStore {
     if (index < 0) throw new Error("Transaction not found.");
     if (snapshot.transactions[index].systemManaged) throw new Error("Family usage is managed from TNG balance checkpoints.");
     const accountIds = new Set(snapshot.accounts.map((item) => item.id)); const rows = input.collections || [];
-    validateTransaction(input, accountIds); validateExpenseCollections(input, rows, new Set(snapshot.accounts.filter((item) => item.type === "liquid" && !item.deletedAt).map((item) => item.id))); this.requireCategory(snapshot, input);
-    this.requireAccountTransactionRules(snapshot, input, snapshot.transactions[index]); this.requireSameCurrencyTransfer(snapshot, input); this.requireSameCurrencyCollections(snapshot, input);
+    validateTransaction(input, accountIds); validateExpenseCollections(input, rows, snapshot); this.requireCategory(snapshot, input);
+    this.requireAccountTransactionRules(snapshot, input, snapshot.transactions[index]); this.requireSameCurrencyTransfer(snapshot, input);
     const existingRows = snapshot.expenseCollections.filter((item) => item.transactionId === id);
     if (rows.some((row) => row.id && !existingRows.some((item) => item.id === row.id))) throw new Error("A collection row no longer exists.");
     const { collections: _collections, ...transactionInput } = input;
@@ -412,6 +406,31 @@ abstract class SnapshotStore implements DataStore {
   async restore(input: QianBackup) {
     const backup = validateBackup(input); await this.commit(clone(backup.data));
   }
+
+  async reset(password: string) {
+    await authorizeSensitiveAction(password);
+    const configured = await hasAppPassword();
+    const previous = await this.loadSnapshot();
+    try {
+      await this.commit(initialSnapshot());
+      if (configured) await removeAppPassword(password);
+      else await initializeAppLock();
+    }
+    catch (error) { await this.saveSnapshot(previous); throw error; }
+  }
+
+  async restoreBackupFile(content: string, password: string | null = null) {
+    const previous = await this.loadSnapshot();
+    const protectedBackup = backupRequiresPassword(content);
+    const backup = protectedBackup ? await decryptBackup(content, password || "") : parseBackup(content);
+    try {
+      await this.commit(clone(backup.data));
+      await adoptBackupPassword(protectedBackup ? password : null);
+    } catch (error) {
+      await this.saveSnapshot(previous);
+      throw error;
+    }
+  }
 }
 
 export class BrowserStore extends SnapshotStore {
@@ -421,8 +440,7 @@ export class BrowserStore extends SnapshotStore {
   async initialize() {
     const saved = localStorage.getItem(this.key) ?? localStorage.getItem(this.legacyKey);
     if (saved) {
-      try { this.snapshot = validateBackup(JSON.parse(saved)).data; }
-      catch { localStorage.removeItem(this.key); this.snapshot = initialSnapshot(); }
+      this.snapshot = validateBackup(JSON.parse(saved), { allowLegacyCollections: true }).data;
     }
     addMissingCategories(this.snapshot); this.persist();
   }
@@ -631,10 +649,25 @@ export function getStore(): Promise<DataStore> {
   return storePromise;
 }
 
+async function prepareBackupFileDialog() {
+  // Leave text-entry mode before handing the cursor to a native Windows dialog.
+  const active = document.activeElement;
+  if (active instanceof HTMLElement) {
+    const dialog = active.closest<HTMLElement>('[role="dialog"]');
+    if (dialog) dialog.focus({ preventScroll: true });
+    else active.blur();
+  }
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().setCursorIcon("default");
+  await invoke("restore_backup_cursor");
+}
+
 export async function writeBackupFile(name: string, content: string): Promise<boolean> {
   if (isTauri()) {
     const { save } = await import("@tauri-apps/plugin-dialog");
-    const path = await save({ defaultPath: name, filters: [{ name: "Qian backup", extensions: ["json"] }] });
+    await prepareBackupFileDialog();
+    const path = await save({ defaultPath: name, filters: [{ name: ".qian", extensions: ["json"] }] })
+      .finally(() => invoke("restore_backup_cursor"));
     if (!path) return false; await invoke("write_backup", { path, content }); return true;
   }
   const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([content], { type: "application/json" }));
@@ -644,7 +677,9 @@ export async function writeBackupFile(name: string, content: string): Promise<bo
 export async function readBackupFile(): Promise<string | null> {
   if (isTauri()) {
     const { open } = await import("@tauri-apps/plugin-dialog");
-    const path = await open({ multiple: false, filters: [{ name: "Qian backup", extensions: ["json"] }] });
+    await prepareBackupFileDialog();
+    const path = await open({ multiple: false, filters: [{ name: ".qian", extensions: ["json"] }] })
+      .finally(() => invoke("restore_backup_cursor"));
     return path ? invoke<string>("read_backup", { path }) : null;
   }
   return new Promise((resolve, reject) => {

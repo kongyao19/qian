@@ -19,9 +19,6 @@ export const DEFAULT_EXPENSE_CATEGORIES = [
   "Breakfast",
   "Lunch",
   "Dinner",
-  "Supper",
-  "Food",
-  "Parking",
   "Badminton",
 ] as const;
 export const FAMILY_USAGE_CATEGORY = "Family usage";
@@ -185,4 +182,6 @@ export interface DataStore {
   deleteTngCheckpoint(id: string): Promise<void>;
   updateSettings(input: Partial<Settings>): Promise<void>;
   restore(backup: QianBackup): Promise<void>;
+  restoreBackupFile(content: string, password?: string | null): Promise<void>;
+  reset(password: string): Promise<void>;
 }

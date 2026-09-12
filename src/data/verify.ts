@@ -106,8 +106,9 @@ await rejects(() => unlockApp("1"), "Incorrect", "old password stops working aft
 await unlockApp("2");
 const store = new BrowserStore(); await store.initialize();
 let state = await store.getSnapshot();
-equal(state.categories.filter((item) => item.kind === "expense" && !item.hidden).map((item) => item.name), ["Breakfast", "Lunch", "Dinner", "Supper", "Food", "Parking", "Badminton"], "all default expense categories are available");
-equal(selectableCategories([...state.categories].reverse(), "expense").map((item) => item.name), ["Breakfast", "Lunch", "Dinner", "Supper", "Food", "Parking", "Badminton"], "expense picker keeps the intended category order");
+equal(state.categories.filter((item) => item.kind === "expense" && !item.hidden).map((item) => item.name), ["Breakfast", "Lunch", "Dinner", "Badminton"], "all default expense categories are available");
+equal(selectableCategories([...state.categories].reverse(), "expense").map((item) => item.name), ["Breakfast", "Lunch", "Dinner", "Badminton"], "expense picker keeps the intended category order");
+await store.createCategory({ name: "Food", kind: "expense" });
 const wallet = await store.createAccount({ name: "E-wallet", type: "liquid", openingBalance: 500_00, color: "#166534" });
 await rejects(() => store.createValuation({ accountId: wallet.id, value: 500_00, date: "2026-09-04", note: null }), "only for investments", "liquid cash cannot receive new valuation updates");
 const fund = await store.createAccount({ name: "Index fund", type: "investment", openingBalance: 10_00, color: "#1d4ed8" });

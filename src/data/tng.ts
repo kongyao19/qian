@@ -54,6 +54,7 @@ export function analyzeTngCard(snapshot: Snapshot, cardId: string): TngInterval[
     checkpointOrder(a).localeCompare(checkpointOrder(b)),
   );
   const explicit = snapshot.transactions.filter((item) => touchesCard(item, accountId) && !item.systemManaged);
+  // Preserve historical credits until explicitly corrected; new TNG collections are rejected on save.
   const reimbursements = snapshot.expenseCollections.filter((item) => item.collected && item.receivingAccountId === accountId && item.collectedDate);
   return checkpoints.slice(1).map((checkpoint, index) => {
     const previous = checkpoints[index];

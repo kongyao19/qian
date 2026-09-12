@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useState, type FormEvent } from "react";
-import { AlertCircle, Copy, CreditCard, Eye, EyeOff, HandCoins, LayoutDashboard, List, Minus, Plus, ReceiptText, Settings2, Square, Landmark, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { AlertCircle, Copy, CreditCard, HandCoins, LayoutDashboard, List, Minus, Plus, ReceiptText, Settings2, Square, Landmark, X } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { changePassword, initializeAppLock, setupPassword, unlockApp } from "./data/auth";
-import { createBackup, parseBackup } from "./data/backup";
+import { authorizeSensitiveAction, changePassword, continueWithoutPassword, hasAppPassword, initializeAppLock, removeAppPassword, setupPassword, unlockApp } from "./data/auth";
+import { backupRequiresPassword, clearPendingRestore, decryptBackup, parseBackup, serializeBackup, readPendingRestore, stageBackupRestore } from "./data/backup";
 import { getStore, readBackupFile, writeBackupFile } from "./data/store";
 import type { Account, AccountInput, AccountType, Category, CategoryKind, CurrencyDefinition, DataStore, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput, TransactionKind, Valuation, ValuationInput } from "./data/types";
 import { defaultCurrencies } from "./data/currency";
-import { currentMonth, errorMessage } from "./lib/utils";
+import { currentMonth, errorMessage, todayIso } from "./lib/utils";
 import { AccountDialog, TngCheckpointDialog, TngSetupDialog, TransactionDialog, ValuationDialog } from "./components/forms";
 import { AccountDetailView, AccountsView, BackupView, DashboardView, TngCardView, TransactionDetailDialog, TransactionsView } from "./components/views";
-import { Button, Dialog, Field, Input, Spinner } from "./components/ui";
+import { Button, Dialog, Field, Input, PasswordInput, Spinner } from "./components/ui";
 import { BrandMark, CoinIcon, ProsperityWatermark, YuanbaoIcon } from "./components/prosperity";
 
 type View = { name: "dashboard" } | { name: "accounts"; filter?: AccountType } | { name: "account"; id: string } | { name: "income" | "expenses" | "transactions"; month?: string; category?: string; accountId?: string } | { name: "tng" } | { name: "backup" };
@@ -64,12 +64,19 @@ export default function App() {
   const [valuationAccount, setValuationAccount] = useState<Account | null>(null);
   const [valuationToDelete, setValuationToDelete] = useState<Valuation | null>(null);
   const [pendingBackup, setPendingBackup] = useState<QianBackup | null>(null);
+  const [passwordTask, setPasswordTask] = useState<"export" | "restore" | "reset" | "remove" | null>(null);
+  const [restoreContent, setRestoreContent] = useState<string | null>(null);
+  const restorePassword = useRef<string | null>(null);
+  const [restoreWorking, setRestoreWorking] = useState(false);
+  const [exportWorking, setExportWorking] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
   const [tngSetupOpen, setTngSetupOpen] = useState(false);
   const [selectedTngCardId, setSelectedTngCardId] = useState<string | null>(null);
   const [tngCheckpoint, setTngCheckpoint] = useState<{ open: boolean; checkpoint: TngCheckpoint | null }>({ open: false, checkpoint: null });
   const [checkpointToDelete, setCheckpointToDelete] = useState<TngCheckpoint | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [passwordConfigured, setPasswordConfigured] = useState(false);
   const [selectedTransaction, setSelectedTransaction] = useState<FinanceTransaction | null>(null);
 
   useLayoutEffect(() => {
@@ -105,12 +112,20 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    initializeAppLock().then((configured) => { if (active) setAccess(configured ? "locked" : "setup"); })
+    initializeAppLock().then((configured) => { if (active) { setPasswordConfigured(configured); setAccess(configured ? "locked" : "setup"); } })
       .catch((error) => { if (active) { setFatalError(error instanceof Error ? error.message : String(error)); setStatus("error"); } });
     return () => { active = false; };
   }, []);
 
-  function accessGranted() { setAccess("unlocked"); openStore(); }
+  useEffect(() => {
+    let active = true;
+    readPendingRestore().then((content) => {
+      if (active && content) { setRestoreContent(content); setPasswordTask("restore"); setView({ name: "backup" }); }
+    }).catch((error) => { if (active) notify(errorMessage(error, "Could not read the pending backup."), "error"); });
+    return () => { active = false; };
+  }, [notify]);
+
+  function accessGranted(configured: boolean) { setPasswordConfigured(configured); setAccess("unlocked"); openStore(); }
 
   async function saveAccount(input: AccountInput) {
     if (!store) return;
@@ -183,22 +198,75 @@ export default function App() {
     const next = await store.getSnapshot(); setSnapshot(next);
     notify("Balance checkpoint deleted and intervals recalculated.");
   }
-  async function exportBackup() {
-    try {
-      const filename = `qian-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      if (await writeBackupFile(filename, JSON.stringify(createBackup(snapshot), null, 2))) notify("Complete backup exported.");
-    } catch (error) { notify(errorMessage(error, "Backup export failed."), "error"); }
-  }
   async function chooseRestore() {
     try {
       const content = await readBackupFile();
-      if (content) setPendingBackup(parseBackup(content));
+      if (!content) return;
+      const protectedBackup = backupRequiresPassword(content);
+      if (protectedBackup) await stageBackupRestore(content); else await clearPendingRestore();
+      restorePassword.current = null;
+      setRestoreError(""); setRestoreContent(content);
+      setPendingBackup(protectedBackup ? null : parseBackup(content));
+      setPasswordTask(protectedBackup ? "restore" : null);
     } catch (error) { notify(errorMessage(error, "Could not read this backup."), "error"); }
   }
+  async function cancelRestore() {
+    await clearPendingRestore();
+    restorePassword.current = null;
+    setRestoreContent(null); setPendingBackup(null); setPasswordTask(null); setRestoreError("");
+  }
+  async function openExport() {
+    if (exportWorking) return;
+    setExportWorking(true);
+    try {
+      if (restoreContent || pendingBackup) await cancelRestore();
+      if (await hasAppPassword()) setPasswordTask("export");
+      else { setPasswordTask(null); await exportBackup(); }
+    } catch (error) { notify(errorMessage(error, "Could not export backup."), "error"); }
+    finally { setExportWorking(false); }
+  }
+  async function exportBackup(password = ""): Promise<boolean> {
+    if (!store) throw new Error("Data store is not ready.");
+    await authorizeSensitiveAction(password);
+    const content = await serializeBackup(await store.getSnapshot(), await hasAppPassword() ? password : null);
+    const now = new Date();
+    const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map((value) => String(value).padStart(2, "0")).join("");
+    const exported = await writeBackupFile(`qian-backup-${todayIso(now).replaceAll("-", "")}-${time}.json`, content);
+    if (exported) notify("Backup exported.");
+    return exported;
+  }
+  async function submitPasswordTask(password: string) {
+    if (!store) throw new Error("Data store is not ready.");
+    if (passwordTask === "export") {
+      await exportBackup(password);
+    } else if (passwordTask === "restore") {
+      if (!restoreContent) throw new Error("Choose a backup first.");
+      const backup = await decryptBackup(restoreContent, password);
+      restorePassword.current = password;
+      setPendingBackup(backup); setRestoreError("");
+    } else if (passwordTask === "remove") {
+      await removeAppPassword(password);
+      await continueWithoutPassword();
+      setPasswordConfigured(false); notify("App password removed.");
+    } else if (passwordTask === "reset") {
+      await clearPendingRestore();
+      await store.reset(password);
+      window.location.reload();
+    }
+    setPasswordTask(null);
+  }
   async function restoreBackup() {
-    if (!store || !pendingBackup) return;
-    try { await store.restore(pendingBackup); await refresh(); setPendingBackup(null); setView({ name: "dashboard" }); notify("Backup restored successfully."); }
-    catch (error) { notify(errorMessage(error, "Restore failed. Your existing data was kept."), "error"); }
+    if (!store || !pendingBackup || !restoreContent || restoreWorking) return;
+    setRestoreWorking(true); setRestoreError("");
+    try {
+      await clearPendingRestore();
+      await store.restoreBackupFile(restoreContent, restorePassword.current);
+      restorePassword.current = null;
+      setPendingBackup(null); setRestoreContent(null); setSnapshot(emptySnapshot);
+      const configured = await initializeAppLock();
+      setPasswordConfigured(configured); setAccess(configured ? "locked" : "setup"); window.location.reload();
+    } catch (error) { setRestoreError(errorMessage(error, "Restore failed.")); }
+    finally { setRestoreWorking(false); }
   }
   if (access !== "unlocked" && status !== "error") return <><WindowTitleBar access /><AccessGate mode={access} onReady={accessGranted} /></>;
   if (status === "loading") return <><WindowTitleBar /><div className="app-state"><BrandMark large /><Spinner label="Opening Qian" /><p>Opening your private ledger…</p></div></>;
@@ -241,6 +309,12 @@ export default function App() {
           <button className={view.name === "tng" ? "active" : ""} onClick={() => setView({ name: "tng" })}><CreditCard size={19} /><span>TNG Card</span></button>
           <button className={view.name === "backup" ? "active" : ""} onClick={() => setView({ name: "backup" })}><Settings2 size={19} /><span>Settings</span></button>
         </nav>
+        <div className="sidebar-ornaments" aria-hidden="true">
+          <span className="sidebar-character sidebar-character-cai">财</span>
+          <span className="sidebar-coin-top"><CoinIcon size={34} /></span>
+          <span className="sidebar-ingot"><YuanbaoIcon size={70} /></span>
+          <span className="sidebar-coin-bottom"><CoinIcon size={44} /></span>
+        </div>
         <div className="sidebar-bottom">
           <div className="private-note">
             <span className="status-dot pulse-gold" />
@@ -278,16 +352,17 @@ export default function App() {
         {view.name === "account" && detailAccount && <AccountDetailView snapshot={snapshot} account={detailAccount} onBack={() => setView({ name: "accounts" })} onEdit={() => setAccountDialog({ open: true, account: detailAccount, defaultType: detailAccount.type })} onUpdateValue={() => setValuationAccount(detailAccount)} onAddTransaction={() => openAddTransaction(detailAccount.id)} onEditTransaction={setSelectedTransaction} onDeleteValuation={setValuationToDelete} />}
         {(view.name === "income" || view.name === "expenses" || view.name === "transactions") && <TransactionsView snapshot={snapshot} mode={view.name === "income" ? "income" : view.name === "expenses" ? "expense" : "all"} initialMonth={view.month} initialCategory={view.category} initialAccountId={view.accountId} onOpenTransaction={setSelectedTransaction} onAddTransaction={() => openAddTransaction(undefined, view.name === "income" ? "income" : view.name === "expenses" ? "expense" : undefined)} />}
         {view.name === "tng" && <TngCardView snapshot={snapshot} selectedCardId={selectedTngCardId} onSelectCard={setSelectedTngCardId} month={month} onMonthChange={setMonth} onSetup={() => setTngSetupOpen(true)} onUpdateBalance={() => setTngCheckpoint({ open: true, checkpoint: null })} onReload={() => { const card = snapshot.tngCards.find((item) => item.id === selectedTngCardId) || snapshot.tngCards[0]; const accountId = card?.accountId; setTransactionDialog({ open: true, transaction: null, destinationId: accountId, kind: "transfer", fixedKind: "transfer", fixedDestinationId: accountId, mode: "standard", tngCard: true }); }} onAddExpense={() => { const card = snapshot.tngCards.find((item) => item.id === selectedTngCardId) || snapshot.tngCards[0]; const accountId = card?.accountId; setTransactionDialog({ open: true, transaction: null, accountId, kind: "expense", fixedKind: "expense", fixedAccountId: accountId, mode: "standard", tngCard: true }); }} onEditTransaction={editTransaction} onOpenTransaction={setSelectedTransaction} onEditCheckpoint={(checkpoint) => { setSelectedTngCardId(checkpoint.cardId); setTngCheckpoint({ open: true, checkpoint }); }} onDeleteCheckpoint={setCheckpointToDelete} onAllActivities={(accountId) => setView({ name: "transactions", accountId })} onDeleteCard={async (accountId) => { if (!store) throw new Error("Data store is not ready."); await store.deleteAccount(accountId); await refresh(); setSelectedTngCardId(null); notify("TNG card removed. Linked transfers were preserved."); }} />}
-        {view.name === "backup" && <BackupView snapshot={snapshot} pendingBackup={pendingBackup} onExport={exportBackup} onChooseRestore={chooseRestore} onConfirmRestore={restoreBackup} onCancelRestore={() => setPendingBackup(null)} onChangePassword={() => setChangePasswordOpen(true)} />}
+        {view.name === "backup" && <BackupView exportWorking={exportWorking} restoreProtected={restorePassword.current !== null} passwordConfigured={passwordConfigured} onRemovePassword={() => setPasswordTask("remove")} snapshot={snapshot} pendingBackup={pendingBackup} onExport={openExport} onChooseRestore={chooseRestore} onConfirmRestore={restoreBackup} onCancelRestore={() => void cancelRestore().catch((error) => setRestoreError(errorMessage(error, "Could not cancel restore.")))} onChangePassword={() => setChangePasswordOpen(true)} onReset={() => setPasswordTask("reset")} restoreWorking={restoreWorking} restoreError={restoreError} />}
       </main>
 
       <nav className="mobile-nav" aria-label="Mobile navigation"><button className={view.name === "dashboard" ? "active" : ""} onClick={() => setView({ name: "dashboard" })}><LayoutDashboard size={19} /><span>Overview</span></button><button className={view.name === "accounts" || view.name === "account" ? "active" : ""} onClick={() => setView({ name: "accounts" })}><Landmark size={19} /><span>Accounts</span></button><button className={["income", "expenses", "transactions"].includes(view.name) ? "active" : ""} onClick={() => setView({ name: "transactions" })}><List size={19} /><span>Transactions</span></button><button className={view.name === "tng" ? "active" : ""} onClick={() => setView({ name: "tng" })}><CreditCard size={19} /><span>TNG</span></button><button className={view.name === "backup" ? "active" : ""} onClick={() => setView({ name: "backup" })}><Settings2 size={19} /><span>Settings</span></button></nav>
+      <PasswordTaskDialog passwordConfigured={passwordConfigured} task={passwordTask} onExport={openExport} onSubmit={submitPasswordTask} onCancel={async () => { if (passwordTask === "restore") await cancelRestore(); else setPasswordTask(null); }} />
       <AccountDialog open={accountDialog.open} onOpenChange={(open) => setAccountDialog((value) => ({ ...value, open }))} currencies={snapshot.currencies} account={accountDialog.account} defaultType={accountDialog.defaultType} currencyLocked={!!accountDialog.account && (accountDialog.account.openingBalance !== 0 || snapshot.transactions.some((item) => item.accountId === accountDialog.account?.id || item.destinationAccountId === accountDialog.account?.id))} tngManaged={!!accountDialog.account && snapshot.tngCards.some((card) => card.accountId === accountDialog.account?.id)} onSubmit={saveAccount} onDelete={accountDialog.account ? deleteAccount : undefined} onCreateCurrency={createCurrency} />
       <TransactionDialog open={transactionDialog.open} onOpenChange={(open) => setTransactionDialog((value) => ({ ...value, open }))} snapshot={snapshot} transaction={transactionDialog.transaction} initialKind={transactionDialog.kind} initialAccountId={transactionDialog.accountId} initialDestinationId={transactionDialog.destinationId} fixedKind={transactionDialog.fixedKind} fixedAccountId={transactionDialog.fixedAccountId} fixedDestinationId={transactionDialog.fixedDestinationId} mode={transactionDialog.mode} tngCard={transactionDialog.tngCard} onSubmit={saveTransaction} onDelete={transactionDialog.transaction ? deleteTransaction : undefined} onCreateCategory={createCategory} />
       <ValuationDialog open={!!valuationAccount} onOpenChange={(open) => !open && setValuationAccount(null)} account={valuationAccount} currency={valuationAccount?.currencyCode || snapshot.settings.currency} onSubmit={saveValuation} />
       <TngSetupDialog open={tngSetupOpen} onOpenChange={setTngSetupOpen} snapshot={snapshot} onSubmit={configureTng} />
       <TngCheckpointDialog open={tngCheckpoint.open} onOpenChange={(open) => setTngCheckpoint((value) => ({ ...value, open }))} currency={snapshot.settings.currency} checkpoint={tngCheckpoint.checkpoint} onSubmit={saveTngCheckpoint} />
-      <ChangePasswordDialog open={changePasswordOpen} onOpenChange={setChangePasswordOpen} onChanged={() => notify("Password changed.")} />
+      <ChangePasswordDialog passwordConfigured={passwordConfigured} open={changePasswordOpen} onOpenChange={setChangePasswordOpen} onChanged={() => { setPasswordConfigured(true); notify(passwordConfigured ? "Password changed." : "Password added."); }} />
       <TransactionDetailDialog open={!!selectedTransaction} onOpenChange={(open) => !open && setSelectedTransaction(null)} transaction={selectedTransaction} snapshot={snapshot} onEdit={(item) => { setSelectedTransaction(null); editTransaction(item); }} onOpenTng={(cardId) => { setSelectedTransaction(null); setSelectedTngCardId(cardId); setView({ name: "tng" }); }} />
       <Dialog open={!!valuationToDelete} onOpenChange={(open) => !open && setValuationToDelete(null)} title="Delete this valuation?" description="The account balance will be recalculated from its previous activity." width="sm" footer={<><Button variant="secondary" onClick={() => setValuationToDelete(null)}>Cancel</Button><Button variant="danger" onClick={deleteValuation}>Delete valuation</Button></>}>
         <div className="restore-summary"><div className="confirm-icon"><ReceiptText size={22} /></div><p>This value update will be permanently removed. Transactions and earlier valuations will remain unchanged.</p></div>
@@ -300,15 +375,23 @@ export default function App() {
   );
 }
 
-function AccessGate({ mode, onReady }: { mode: "checking" | "setup" | "locked"; onReady: () => void }) {
+function AccessGate({ mode, onReady }: { mode: "checking" | "setup" | "locked"; onReady: (configured: boolean) => void }) {
+  const [settingUp, setSettingUp] = useState(false);
   const [password, setPassword] = useState(""); const [confirm, setConfirm] = useState("");
-  const [show, setShow] = useState(false); const [error, setError] = useState(""); const [working, setWorking] = useState(false);
+  const [error, setError] = useState(""); const [working, setWorking] = useState(false);
   async function submit(event: FormEvent) {
-    event.preventDefault(); if (mode === "checking") return;
+    event.preventDefault(); if (working || mode === "checking" || (mode === "setup" && !settingUp)) return;
     if (mode === "setup" && password !== confirm) return setError("Passwords do not match.");
     setWorking(true); setError("");
-    try { if (mode === "setup") await setupPassword(password); else await unlockApp(password); setPassword(""); setConfirm(""); onReady(); }
+    try { if (mode === "setup") await setupPassword(password); else await unlockApp(password); setPassword(""); setConfirm(""); onReady(true); }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); setPassword(""); }
+    finally { setWorking(false); }
+  }
+  async function skipPassword() {
+    if (working) return;
+    setWorking(true); setError("");
+    try { await continueWithoutPassword(); setPassword(""); setConfirm(""); onReady(false); }
+    catch (reason) { setError(errorMessage(reason, "Could not continue.")); }
     finally { setWorking(false); }
   }
   if (mode === "checking") return <div className="access-shell"><main className="access-loading"><Spinner label="Checking app lock" /><p>Opening Qian…</p></main></div>;
@@ -331,14 +414,67 @@ function AccessGate({ mode, onReady }: { mode: "checking" | "setup" | "locked"; 
       <div className="art-item item-coin-6"><CoinIcon size={58} /></div>
     </div>
     <main className="access-main">
-    <section className="access-intro"><div className="access-emblem"><BrandMark large /><div><span>QIAN</span><strong>招财进宝</strong></div></div><p className="eyebrow">Private by design</p><h1>{mode === "setup" ? "Your money stays yours." : "Welcome back."}</h1><p>{mode === "setup" ? "Add a password before you continue. Everything already in Qian remains stored locally and unchanged." : "Your financial overview is ready when you are."}</p><ul><li>Stored on this computer</li><li>No account or online sign-in</li><li>Locked again whenever the app closes</li></ul></section>
-    <form className="unlock-card" onSubmit={submit} autoComplete="off"><div className="unlock-copy"><p className="eyebrow">{mode === "setup" ? "First-time setup" : "App locked"}</p><h2>{mode === "setup" ? "Set an app password" : "Enter your password"}</h2><p>{mode === "setup" ? "You’ll use it each time you open Qian." : "Continue to your private ledger."}</p></div><div className="unlock-fields"><Field label="Password" htmlFor="app-password"><div className="password-field"><Input id="app-password" className="unlock-input" type={show ? "text" : "password"} value={password} onChange={(e) => { setPassword(e.target.value); if (error) setError(""); }} aria-invalid={!!error} aria-describedby={error ? "access-error" : undefined} autoFocus /><button type="button" onClick={() => setShow((value) => !value)} aria-label={show ? "Hide password" : "Show password"}>{show ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></Field>{mode === "setup" && <Field label="Confirm password" htmlFor="confirm-password"><Input id="confirm-password" className="unlock-input" type={show ? "text" : "password"} value={confirm} onChange={(e) => { setConfirm(e.target.value); if (error) setError(""); }} aria-invalid={!!error} aria-describedby={error ? "access-error" : undefined} /></Field>}</div><div className="access-status">{error && <div id="access-error" className="access-error" role="alert"><AlertCircle size={17} /><span>{error}</span></div>}</div><Button className="unlock-submit" type="submit" disabled={working}>{working ? "Please wait…" : mode === "setup" ? "Save password and continue" : "Unlock"}</Button><p className="unlock-note">{mode === "setup" ? "There is no password recovery bypass." : "Your password never leaves this computer."}</p></form>
+    <section className="access-intro"><div className="access-emblem"><BrandMark large /><div><span>QIAN</span><strong>招财进宝</strong></div></div><p className="eyebrow">Private by design</p><h1>{mode === "setup" ? "Your money stays yours." : "Welcome back."}</h1><p>{mode === "setup" ? "Protect Qian with a password, or continue without one. Your existing data stays unchanged." : "Your financial overview is ready when you are."}</p><ul><li>Stored on this device</li><li>No account or online sign-in</li><li>{mode === "setup" ? "Password protection is optional and recommended" : "Locked again whenever the app closes"}</li></ul></section>
+    <form className="unlock-card" onSubmit={submit} autoComplete="off"><div className="unlock-copy"><p className="eyebrow">{mode === "setup" ? "Password protection" : "App locked"}</p><h2>{mode === "setup" ? settingUp ? "Set an app password" : "Protect your Qian" : "Enter your password"}</h2><p>{mode === "setup" ? "A password is recommended. Without one, anyone using this device can open Qian." : "Continue to your private ledger."}</p></div>{(mode === "locked" || settingUp) && <div className="unlock-fields"><Field label="Password" htmlFor="app-password"><PasswordInput id="app-password" className="unlock-input" disabled={working} value={password} onChange={(e) => { setPassword(e.target.value); if (error) setError(""); }} aria-invalid={!!error} aria-describedby={error ? "access-error" : undefined} autoFocus /></Field>{mode === "setup" && <Field label="Confirm password" htmlFor="confirm-password"><PasswordInput id="confirm-password" className="unlock-input" value={confirm} onChange={(e) => { setConfirm(e.target.value); if (error) setError(""); }} aria-invalid={!!error} aria-describedby={error ? "access-error" : undefined} /></Field>}</div>}<div className="access-status">{error && <div id="access-error" className="access-error" role="alert"><AlertCircle size={17} /><span>{error}</span></div>}</div>{mode === "setup" && !settingUp ? <Button key="choose-password" className="unlock-submit" type="button" disabled={working} onClick={(event) => { event.preventDefault(); setError(""); setSettingUp(true); }}>Set up password (recommended)</Button> : <Button key="submit-password" className="unlock-submit" type="submit" disabled={working}>{working ? "Please wait…" : mode === "setup" ? "Save password and continue" : "Unlock"}</Button>}{mode === "setup" && <Button className="unlock-submit mt-3" type="button" variant="secondary" disabled={working} onClick={() => void skipPassword()}>Continue without password</Button>}<p className="unlock-note">{mode === "setup" ? "Without a password, we’ll offer this choice each time you open Qian." : "Your password never leaves this device."}</p></form>
   </main></div>;
 }
 
-function ChangePasswordDialog({ open, onOpenChange, onChanged }: { open: boolean; onOpenChange: (open: boolean) => void; onChanged: () => void }) {
+function ChangePasswordDialog({ open, onOpenChange, onChanged, passwordConfigured }: { passwordConfigured: boolean; open: boolean; onOpenChange: (open: boolean) => void; onChanged: () => void }) {
   const [current, setCurrent] = useState(""); const [next, setNext] = useState(""); const [confirm, setConfirm] = useState(""); const [error, setError] = useState(""); const [saving, setSaving] = useState(false);
-  useEffect(() => { if (open) { setCurrent(""); setNext(""); setConfirm(""); setError(""); } }, [open]);
-  async function submit(event: FormEvent) { event.preventDefault(); if (next !== confirm) return setError("New passwords do not match."); setSaving(true); setError(""); try { await changePassword(current, next); onOpenChange(false); onChanged(); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } finally { setSaving(false); } }
-  return <Dialog open={open} onOpenChange={onOpenChange} title="Change password" description="Your current password is required. Financial backups do not replace this app password." error={error} footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button type="submit" form="change-password-form" disabled={saving}>{saving ? "Changing…" : "Change password"}</Button></>}><form id="change-password-form" className="form-stack" onSubmit={submit} autoComplete="off"><Field label="Current password" htmlFor="current-password"><Input id="current-password" type="password" value={current} onChange={(e) => setCurrent(e.target.value)} /></Field><Field label="New password" htmlFor="new-password"><Input id="new-password" type="password" value={next} onChange={(e) => setNext(e.target.value)} /></Field><Field label="Confirm new password" htmlFor="confirm-new-password"><Input id="confirm-new-password" type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field></form></Dialog>;
+  const [verified, setVerified] = useState(false);
+  const needsVerification = passwordConfigured && !verified;
+  useEffect(() => { setCurrent(""); setNext(""); setConfirm(""); setError(""); setVerified(false); }, [open]);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    if (needsVerification && !current) return setError("Enter your current password.");
+    if (!needsVerification && next !== confirm) return setError("New passwords do not match.");
+    setSaving(true); setError("");
+    try {
+      if (needsVerification) { await unlockApp(current); setVerified(true); }
+      else { if (passwordConfigured) await changePassword(current, next); else await setupPassword(next); onOpenChange(false); onChanged(); }
+    } catch (reason) { setError(errorMessage(reason, "Could not change password.")); }
+    finally { setSaving(false); }
+  }
+  return <Dialog open={open} onOpenChange={(value) => { if (!saving) onOpenChange(value); }} title={passwordConfigured ? "Change password" : "Add password"}
+    description={!needsVerification ? "Choose your new app password." : "Verify your current password before choosing a new one."}
+    error={error} footer={<><Button variant="secondary" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button type="submit" form="change-password-form" disabled={saving}>{saving ? "Please wait…" : needsVerification ? "Verify password" : passwordConfigured ? "Change password" : "Add password"}</Button></>}>
+    <form id="change-password-form" className="form-stack" onSubmit={submit} autoComplete="off">
+      {needsVerification ? <Field key="current" label="Current password" htmlFor="current-password"><PasswordInput id="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} disabled={saving} autoFocus /></Field> : <>
+        <Field key="new" label="New password" htmlFor="new-password"><PasswordInput id="new-password" value={next} onChange={(e) => setNext(e.target.value)} disabled={saving} autoFocus /></Field>
+        <Field label="Confirm new password" htmlFor="confirm-new-password"><PasswordInput id="confirm-new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} disabled={saving} /></Field>
+      </>}
+    </form>
+  </Dialog>;
+}
+
+function PasswordTaskDialog({ task, onSubmit, onCancel, onExport, passwordConfigured }: {
+  passwordConfigured: boolean;
+  task: "export" | "restore" | "reset" | "remove" | null; onSubmit: (password: string) => Promise<void>; onCancel: () => Promise<void>; onExport: () => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [working, setWorking] = useState(false);
+  useEffect(() => { setPassword(""); setError(""); }, [task]);
+  const reset = task === "reset";
+  const restore = task === "restore";
+  const removing = task === "remove";
+  const needsPassword = !reset || passwordConfigured;
+  async function cancel() {
+    if (working) return;
+    try { await onCancel(); setPassword(""); } catch (reason) { setError(errorMessage(reason, "Could not cancel.")); }
+  }
+  return <Dialog open={!!task} onOpenChange={(open) => { if (!open) void cancel(); }} title={removing ? "Remove app password?" : reset ? "Reset Qian?" : restore ? "Unlock backup" : "Protect your backup"}
+    description={removing ? "Enter your current password to remove app protection. Anyone using this device can then open Qian. Existing backups keep their passwords."
+      : reset ? `${passwordConfigured ? "Enter your current password to clear" : "This will clear"} all financial data and reset Qian to its defaults. The app will restart. Exported backups are kept.`
+      : restore ? "Enter the password used when this backup was exported. After you confirm the restore, Qian will restart and use this password for app sign-in."
+      : "Enter your current app password. This backup will be encrypted with it; you will need this exact password to restore it later."}
+    error={error} footer={<>{reset && <Button className="mr-auto" disabled={working} onClick={onExport}>Export backup</Button>}<Button variant="secondary" disabled={working} onClick={() => void cancel()}>Cancel</Button><Button type="submit" form="backup-password-form" variant={reset || removing ? "danger" : "primary"} disabled={working}>{working ? "Please wait…" : reset ? "Clear all and restart" : removing ? "Remove password" : restore ? "Unlock backup" : "Export backup"}</Button></>}>
+    <form id="backup-password-form" className="form-stack" onSubmit={async (event) => {
+      event.preventDefault(); if (working) return;
+      setWorking(true); setError("");
+      try { await onSubmit(password); setPassword(""); } catch (reason) { setError(errorMessage(reason, "Could not complete this action.")); }
+      finally { setWorking(false); }
+    }}>{needsPassword && <Field label={restore ? "Backup password" : "Current app password"} htmlFor="backup-password"><PasswordInput id="backup-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={working} autoFocus /></Field>}</form>
+  </Dialog>;
 }

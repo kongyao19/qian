@@ -1,3 +1,5 @@
+import { DatePicker } from "./DatePicker";
+import { AccountPicker, ThemedSelect } from "./AccountPicker";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -32,7 +34,7 @@ import { analyzeTngCard, checkpointOrder, isFamilyReload, reportingKind } from "
 import type { Account, AccountType, Category, CategoryKind, CurrencyDefinition, ExpenseCollection, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, Valuation } from "../data/types";
 import { FAMILY_USAGE_CATEGORY } from "../data/types";
 import { accountTextColor, formatDate, formatMoney, formatNativeMoney, monthLabel } from "../lib/utils";
-import { Button, Card, Dialog, Field, Input, Select } from "./ui";
+import { Button, Card, Dialog, Field, Input } from "./ui";
 import { CoinIcon, FortuneIcon, InvestmentIcon, LiquidCashIcon, MonthPicker, ProsperitySeal, YuanbaoIcon } from "./prosperity";
 import { SpendingDonut, type SpendingCategoryDatum } from "./spending-donut";
 
@@ -65,7 +67,7 @@ function StatCard({ label, value, hint, icon: Icon, accent, onClick, sealText }:
   return (
     <button className={`stat-card relative overflow-hidden ${accent ? "stat-card-accent" : ""}`} onClick={onClick} type="button">
       {accent && (
-        <div className="pointer-events-none absolute right-2 bottom-1 opacity-20 transform translate-x-3 translate-y-2">
+        <div aria-hidden="true" className="pointer-events-none absolute right-2 bottom-1 transform translate-x-3 translate-y-2">
           <YuanbaoIcon size={90} />
         </div>
       )}
@@ -124,7 +126,7 @@ export function DashboardView({ snapshot, month, onMonthChange, onNavigateAccoun
       {snapshot.accounts.filter((account) => !account.deletedAt).length === 0 ? (
         <Card className="welcome-card">
           <div className="welcome-mark"><CircleDollarSign size={28} /></div>
-          <div><p className="eyebrow">Start here</p><h2>Add your first financial account</h2><p>Qian begins empty. Add a savings account, wallet, or investment with its real opening value.</p></div>
+          <div><p className="eyebrow">Start here</p><h2>Add your first financial account</h2><p>Qian begins empty. Add a savings account, wallet, or investment with its opening value.</p></div>
           <Button onClick={onAddAccount}><Plus size={17} /> Add account</Button>
         </Card>
       ) : (
@@ -195,7 +197,7 @@ function CategoryManager({ snapshot, onCreate, onRename, onArchive, onDelete }: 
     <section className="category-manager" aria-label="Category management">
       <div className="category-manager-heading"><div><h3>Manage categories</h3><p>Archived categories stay in history but disappear from new transactions.</p></div></div>
       <form className="category-create" onSubmit={create}>
-        <Select aria-label="New category type" value={kind} onChange={(event) => setKind(event.target.value as CategoryKind)}><option value="expense">Expense</option><option value="income">Income</option></Select>
+        <ThemedSelect aria-label="New category type" value={kind} onChange={(value) => setKind(value as CategoryKind)} options={[{"id":"expense","name":"Expense"}, {"id":"income","name":"Income"}]} />
         <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="New category name" maxLength={50} />
         <Button className="category-add-button" type="submit" disabled={working || !name.trim()}>Add</Button>
       </form>
@@ -314,12 +316,12 @@ export function TransactionsView({ snapshot, mode, initialMonth, initialCategory
   return <div className="page-stack">
     <div className="page-heading inline-heading"><div><p className="eyebrow">Ledger</p><h1>{title}</h1><p>{mode === "all" ? "Income, expenses and transfers in one searchable history." : `${title} entries with filters and a clear running total.`}</p></div><Button onClick={onAddTransaction}><Plus size={16} /> Add transaction</Button></div>
     <Card className="transaction-filters"><div className="filter-grid">
-      <label><span>From</span><Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
-      <label><span>To</span><Input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
-      <label><span>Account</span><Select value={accountId} onChange={(event) => setAccountId(event.target.value)}><option value="">All accounts</option>{snapshot.accounts.filter((account) => !account.deletedAt).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</Select></label>
-      <label><span>Category</span><Select value={appliedCategory} onChange={(event) => setCategory(event.target.value)}><option value="">All categories</option>{categories.map((item) => <option key={item.id} value={item.name}>{item.name}{item.hidden ? " (archived)" : ""}</option>)}</Select></label>
-      {mode === "all" && <label><span>Type</span><Select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}><option value="all">All types</option><option value="income">Income</option><option value="expense">Expense</option><option value="transfer">Transfer</option></Select></label>}
-      {mode === "expense" && <label><span>Collection</span><Select value={collectionFilter} onChange={(event) => setCollectionFilter(event.target.value as typeof collectionFilter)}><option value="all">All expenses</option><option value="to_collect">To collect</option></Select></label>}
+      <label><span>From</span><DatePicker value={from} onChange={(value) => setFrom(value)} /></label>
+      <label><span>To</span><DatePicker value={to} onChange={(value) => setTo(value)} /></label>
+      <label><span>Account</span><AccountPicker value={accountId} onChange={(value) => setAccountId(value)} emptyLabel="All accounts" accounts={snapshot.accounts.filter((account) => !account.deletedAt)} /></label>
+      <label><span>Category</span><ThemedSelect value={appliedCategory} onChange={(value) => setCategory(value)} options={[{ id: "", name: "All categories" }, ...categories.map((item) => ({ id: item.name, name: `${item.name}${item.hidden ? " (archived)" : ""}` }))]} /></label>
+      {mode === "all" && <label><span>Type</span><ThemedSelect value={kind} onChange={(value) => setKind(value as typeof kind)} options={[{"id":"all","name":"All types"}, {"id":"income","name":"Income"}, {"id":"expense","name":"Expense"}, {"id":"transfer","name":"Transfer"}]} /></label>}
+      {mode === "expense" && <label><span>Collection</span><ThemedSelect value={collectionFilter} onChange={(value) => setCollectionFilter(value as typeof collectionFilter)} options={[{"id":"all","name":"All expenses"}, {"id":"to_collect","name":"To collect"}]} /></label>}
       <label className="search-filter"><span>Description</span><Input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search descriptions" /></label>
     </div><div className="filter-summary"><span>{activeCount ? `${activeCount} active filter${activeCount === 1 ? "" : "s"}` : "No active filters"}</span><Button size="sm" variant="ghost" onClick={reset} disabled={!activeCount}><RotateCcw size={14} /> Reset filters</Button></div></Card>
     <div className={`transaction-totals ${mode === "all" ? "three" : ""}`}>{(mode === "all" || mode === "income") && <Card><span>Filtered income</span><strong className="money positive">{formatMoney(totals.income, snapshot.settings.currency)}</strong></Card>}{(mode === "all" || mode === "expense") && <Card><span>Filtered expenses</span><strong className="money negative">{formatMoney(totals.expense, snapshot.settings.currency)}</strong></Card>}{mode === "all" && <Card><span>Filtered transfers</span><strong className="money">{formatMoney(totals.transfer, snapshot.settings.currency)}</strong></Card>}</div>
@@ -372,11 +374,11 @@ export function AccountsView({ snapshot, filter, onFilter, onOpenAccount, onOpen
   return (
     <div className="page-stack">
       <div className="page-heading inline-heading"><div><p className="eyebrow">Assets</p><h1>Accounts</h1><p>Track your cash and investments in one place.</p></div><div className="heading-actions"><Button className="month-picker-trigger" variant="secondary" onClick={() => { setCurrencyError(""); setCurrenciesOpen(true); }}><CircleDollarSign size={16} /> Manage currencies</Button><Button onClick={() => onAddAccount(filter)}><Plus size={17} /> Add account</Button></div></div>
-      <div className="filter-tabs" role="tablist" aria-label="Account type filter">
+      <div className="filter-tabs"><div className="filter-tab-scroll" role="tablist" aria-label="Account type filter">
         <button className={!filter ? "active" : ""} onClick={() => onFilter()}>All</button>
         <button className={filter === "liquid" ? "active" : ""} onClick={() => onFilter("liquid")}>Liquid cash</button>
         <button className={filter === "investment" ? "active" : ""} onClick={() => onFilter("investment")}>Investments</button>
-      </div>
+      </div></div>
       {visibleAccounts.length === 0 ? <Card><EmptyState icon={WalletCards} title="No accounts yet" body="Add the real accounts and assets you want to track. Your dashboard will update automatically." action={<Button onClick={() => onAddAccount("liquid")}><Plus size={16} /> Add your first account</Button>} /></Card> : (
         <div className="account-groups">
           {groups.map((type) => {
@@ -385,7 +387,7 @@ export function AccountsView({ snapshot, filter, onFilter, onOpenAccount, onOpen
             if (!accounts.length && filter) return <Card key={type}><EmptyState icon={Icon} title={`No ${accountLabels[type].toLowerCase()} yet`} body={accountDescriptions[type]} action={<Button onClick={() => onAddAccount(type)}><Plus size={16} /> Add account</Button>} /></Card>;
             if (!accounts.length) return null;
             const groupResult = totalForTypeResult({ ...snapshot, accounts }, type);
-            return <section key={type} className="account-group"><div className="account-group-heading"><div className="type-icon"><Icon size={18} /></div><div><h2>{accountLabels[type]}</h2><p>{accountDescriptions[type]}</p></div><strong className="money">{formatNativeMoney(groupResult.amount, "MYR")}{!groupResult.complete && " · incomplete"}</strong></div><div className="account-grid">{accounts.map((account) => { const tngCardId = tngCardByAccount.get(account.id); const holdings = accountCurrencies(account); const myr = accountTotalMyr(snapshot, account); return <article className="account-card account-card-colored" style={{ backgroundColor: account.color, color: accountTextColor(account.color) }} key={account.id}><button type="button" className="account-card-main" onClick={() => tngCardId ? onOpenTngCard(tngCardId) : onOpenAccount(account.id)}><span className="account-card-top"><span className="mini-type">{tngCardId ? "TNG Card" : `${accountLabels[account.type]} · ${holdings.map((item) => item.currencyCode).join(" / ")}`}</span><ChevronRight size={17} /></span><span className="account-name">{account.name}</span><strong className="money account-balance">{holdings.length > 1 ? myr === null ? "MYR unavailable" : formatNativeMoney(myr, "MYR") : formatNativeMoney(balances[account.id], account.currencyCode)}</strong></button><div className="account-card-footer">{holdings.length === 1 && account.currencyCode !== "MYR" && <span className="money account-card-conversion">{myr === null ? "MYR unavailable" : `${formatNativeMoney(myr, "MYR")} · Rate ${((account.currentRate ?? 0) / 100).toFixed(2)}`}</span>}<button type="button" className="account-card-edit" onClick={() => onEditAccount(account)} aria-label={`Edit ${account.name}`}><Pencil size={14} /><span>Edit</span></button></div></article>; })}</div></section>;
+            return <section key={type} className="account-group"><div className="account-group-heading"><div className="type-icon"><Icon size={18} /></div><div><h2>{accountLabels[type]}</h2><p>{accountDescriptions[type]}</p></div><strong className="money gold-badge">{formatNativeMoney(groupResult.amount, "MYR")}{!groupResult.complete && " · incomplete"}</strong></div><div className="account-grid">{accounts.map((account) => { const tngCardId = tngCardByAccount.get(account.id); const holdings = accountCurrencies(account); const myr = accountTotalMyr(snapshot, account); return <article className="account-card account-card-colored" style={{ backgroundColor: account.color, color: accountTextColor(account.color) }} key={account.id}><button type="button" className="account-card-main" onClick={() => tngCardId ? onOpenTngCard(tngCardId) : onOpenAccount(account.id)}><span className="account-card-top"><span className="mini-type">{tngCardId ? "TNG Card" : `${accountLabels[account.type]} · ${holdings.map((item) => item.currencyCode).join(" / ")}`}</span><ChevronRight size={17} /></span><span className="account-name">{account.name}</span><strong className="money account-balance">{holdings.length > 1 ? myr === null ? "MYR unavailable" : formatNativeMoney(myr, "MYR") : formatNativeMoney(balances[account.id], account.currencyCode)}</strong></button><div className="account-card-footer">{holdings.length === 1 && account.currencyCode !== "MYR" && <span className="money account-card-conversion">{myr === null ? "MYR unavailable" : `${formatNativeMoney(myr, "MYR")} · Rate ${((account.currentRate ?? 0) / 100).toFixed(2)}`}</span>}<button type="button" className="account-card-edit" onClick={() => onEditAccount(account)} aria-label={`Edit ${account.name}`}><Pencil size={14} /><span>Edit</span></button></div></article>; })}</div></section>;
           })}
         </div>
       )}
@@ -524,17 +526,18 @@ export function TngCardView({ snapshot, selectedCardId, onSelectCard, month, onM
   </div>;
 }
 
-export function BackupView({ snapshot, pendingBackup, onExport, onChooseRestore, onConfirmRestore, onCancelRestore, onChangePassword }: {
-  snapshot: Snapshot; pendingBackup: QianBackup | null; onExport: () => void; onChooseRestore: () => void; onConfirmRestore: () => void; onCancelRestore: () => void; onChangePassword: () => void;
+export function BackupView({ exportWorking = false, restoreProtected = true, passwordConfigured = true, onRemovePassword, snapshot, pendingBackup, onExport, onChooseRestore, onConfirmRestore, onCancelRestore, onChangePassword, onReset, restoreWorking, restoreError }: {
+  exportWorking?: boolean; restoreProtected?: boolean; passwordConfigured?: boolean; onRemovePassword: () => void;
+  snapshot: Snapshot; pendingBackup: QianBackup | null; onExport: () => void; onChooseRestore: () => void; onConfirmRestore: () => void; onCancelRestore: () => void; onChangePassword: () => void; onReset: () => void; restoreWorking: boolean; restoreError: string;
 }) {
   return (
     <div className="page-stack settings-width">
       <div className="page-heading"><p className="eyebrow">Preferences & data</p><h1>Settings</h1><p>Manage app security and backups.</p></div>
-      <Card className="settings-card"><div className="settings-icon"><ShieldCheck size={21} /></div><div className="settings-copy"><h2>App password</h2><p>Change the local password used to unlock Qian. The current password is required.</p></div><Button variant="secondary" onClick={onChangePassword}>Change password</Button></Card>
-      <div className="backup-grid"><Card className="backup-card"><div className="backup-icon"><Download size={22} /></div><h2>Export a backup</h2><p>Save all accounts, transactions, collections, valuations, categories, and TNG checkpoints in one versioned JSON file.</p><dl><div><dt>Accounts</dt><dd>{snapshot.accounts.length}</dd></div><div><dt>Transactions</dt><dd>{snapshot.transactions.length}</dd></div><div><dt>Collections</dt><dd>{snapshot.expenseCollections.length}</dd></div><div><dt>Categories</dt><dd>{snapshot.categories.length}</dd></div><div><dt>TNG cards</dt><dd>{snapshot.tngCards.length}</dd></div><div><dt>TNG checkpoints</dt><dd>{snapshot.tngCheckpoints.length}</dd></div></dl><Button variant="secondary" onClick={onExport}><Download size={16} /> Export complete backup</Button></Card><Card className="backup-card"><div className="backup-icon muted"><Upload size={22} /></div><h2>Restore a backup</h2><p>The file is fully validated before you are asked to replace your current data.</p><div className="safety-note"><ShieldCheck size={18} /><span>Invalid files cannot modify the live database.</span></div><Button variant="secondary" onClick={onChooseRestore}><Upload size={16} /> Choose backup file</Button></Card></div>
-      <Card className="data-location"><Landmark size={19} /><div><strong>Live data location</strong><code>data/qian.db</code><p>The folder is created on first desktop launch and excluded from Git.</p></div></Card>
-      <Dialog open={!!pendingBackup} onOpenChange={(open) => !open && onCancelRestore()} title="Replace all current data?" description="This action cannot be undone unless you already have a backup." width="sm" footer={<><Button variant="secondary" onClick={onCancelRestore}>Cancel</Button><Button variant="danger" onClick={onConfirmRestore}>Replace and restore</Button></>}>
-        {pendingBackup && <div className="restore-summary"><div className="confirm-icon"><RefreshCw size={22} /></div><p>This validated backup contains <strong>{pendingBackup.data.accounts.length} accounts</strong> and <strong>{pendingBackup.data.transactions.length} transactions</strong>. Your current database will be replaced. Export it first if you may need it later.</p></div>}
+      <Card className="settings-card"><div className="settings-icon"><ShieldCheck size={21} /></div><div className="settings-copy"><h2>App password</h2><p>{passwordConfigured ? "Qian asks for your password each time it opens. Your current password is required to change or remove it." : "No app password is set. Add one to protect Qian, or continue without one each time you open the app."}</p></div><div className="settings-password-actions"><Button className="month-picker-trigger settings-action" variant="secondary" onClick={onChangePassword}>{passwordConfigured ? "Change password" : "Add password"}</Button>{passwordConfigured && <Button className="month-picker-trigger settings-action" variant="secondary" onClick={onRemovePassword}>Remove password</Button>}</div></Card>
+      <div className="backup-grid"><Card className="backup-card"><div className="backup-heading"><div className="backup-icon"><Download size={22} /></div><h2>Export a backup</h2></div><p>{passwordConfigured ? "Save all financial data in one encrypted file, protected by your current app password. You will need that same password to open this backup, even if you change or remove your app password later." : "Save all financial data in a file without a password. Anyone with this file can read and restore it. Store it somewhere safe."}</p><dl><div><dt>Accounts</dt><dd>{snapshot.accounts.filter((account) => !account.deletedAt).length}</dd></div><div><dt>Transactions</dt><dd>{snapshot.transactions.length}</dd></div><div><dt>TNG cards</dt><dd>{snapshot.tngCards.length}</dd></div></dl><Button className="month-picker-trigger settings-action" variant="secondary" disabled={exportWorking} onClick={onExport}>{exportWorking ? "Exporting…" : "Export backup"}</Button></Card><Card className="backup-card"><div className="backup-heading"><div className="backup-icon muted"><Upload size={22} /></div><h2>Restore a backup</h2></div><p>Protected backups require their export-time password; password-free backups open without a password prompt. After you confirm, Qian restarts with the backup’s password protection.</p><div className="safety-note"><ShieldCheck size={18} /><span>Your data is replaced only after the file is validated and you confirm. Restoring a password-free backup also removes the current app password.</span></div><Button className="month-picker-trigger settings-action" variant="secondary" onClick={onChooseRestore}>Choose backup file</Button></Card></div>
+      <Card className="settings-card"><div className="settings-icon"><RotateCcw size={21} /></div><div className="settings-copy"><h2>Reset</h2><p>Permanently clears all financial data and settings, then restarts with defaults. Export a backup first if you wish to recover your data.</p></div><Button variant="secondary" className="month-picker-trigger settings-action" onClick={onReset}>Reset app</Button></Card>
+      <Dialog open={!!pendingBackup} onOpenChange={(open) => !open && !restoreWorking && onCancelRestore()} error={restoreError} title="Replace all current data?" description={restoreProtected ? "This replaces your data and app password, then restarts Qian. Use the backup’s password to sign in." : "This replaces your data and removes app password protection, then restarts Qian."} footer={<><Button className="mr-auto" disabled={restoreWorking} onClick={onExport}>Export backup</Button><Button variant="secondary" disabled={restoreWorking} onClick={onCancelRestore}>Cancel</Button><Button variant="danger" disabled={restoreWorking} onClick={onConfirmRestore}>{restoreWorking ? "Restoring…" : "Replace and restore"}</Button></>}>
+        {pendingBackup && <div className="restore-summary"><div className="confirm-icon"><RefreshCw size={22} /></div><p>This validated backup contains <strong>{pendingBackup.data.accounts.filter((account) => !account.deletedAt).length} accounts</strong> and <strong>{pendingBackup.data.transactions.length} transactions</strong>. Your current database will be replaced. {restoreProtected ? "Qian will use this backup’s password." : "Qian will have no app password."} Export your current data first if you may need it later.</p></div>}
       </Dialog>
     </div>
   );

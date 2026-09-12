@@ -94,7 +94,10 @@ fn write_password(mut password: String) -> Result<(), String> {
     let path = password_path()?;
     let payload = serde_json::to_vec_pretty(&PasswordConfig { version: 1, hash })
         .map_err(|error| format!("Could not prepare password configuration: {error}"))?;
-    fs::write(&path, payload)
+    let temporary = path.with_extension("json.tmp");
+    fs::write(&temporary, payload)
+        .map_err(|error| format!("Could not prepare password configuration: {error}"))?;
+    fs::rename(&temporary, &path)
         .map_err(|error| format!("Could not save password configuration: {error}"))
 }
 
@@ -120,6 +123,15 @@ fn unlock_app(mut password: String, state: tauri::State<AppLock>) -> Result<(), 
     password.zeroize();
     if !valid {
         return Err("Incorrect password.".into());
+    }
+    *state.0.lock().map_err(|_| "App lock is unavailable.")? = true;
+    Ok(())
+}
+
+#[tauri::command]
+fn continue_without_password(state: tauri::State<AppLock>) -> Result<(), String> {
+    if read_password_config()?.is_some() {
+        return Err("Enter your password to unlock Qian.".into());
     }
     *state.0.lock().map_err(|_| "App lock is unavailable.")? = true;
     Ok(())
@@ -167,6 +179,39 @@ fn write_backup(path: String, content: String, state: tauri::State<AppLock>) -> 
 }
 
 #[tauri::command]
+fn remove_app_password(mut password: String, state: tauri::State<AppLock>) -> Result<(), String> {
+    require_unlocked(state.clone())?;
+    let config = read_password_config()?.ok_or_else(|| "No password is configured.".to_string())?;
+    let valid = verify_password(&password, &config)?;
+    password.zeroize();
+    if !valid {
+        return Err("Incorrect password.".into());
+    }
+    fs::remove_file(password_path()?)
+        .map_err(|error| format!("Could not reset the app password: {error}"))?;
+    *state.0.lock().map_err(|_| "App lock is unavailable.")? = false;
+    Ok(())
+}
+
+#[tauri::command]
+fn adopt_backup_password(
+    password: Option<String>,
+    state: tauri::State<AppLock>,
+) -> Result<(), String> {
+    require_unlocked(state)?;
+    if let Some(password) = password {
+        write_password(password)
+    } else {
+        let path = password_path()?;
+        if path.exists() {
+            fs::remove_file(path)
+                .map_err(|error| format!("Could not remove app protection: {error}"))?;
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
 fn read_backup(path: String, state: tauri::State<AppLock>) -> Result<String, String> {
     require_unlocked(state)?;
     let target = PathBuf::from(path);
@@ -179,6 +224,41 @@ fn read_backup(path: String, state: tauri::State<AppLock>) -> Result<String, Str
         return Err("The selected backup is too large.".into());
     }
     fs::read_to_string(target).map_err(|error| format!("Could not read the backup: {error}"))
+}
+
+#[tauri::command]
+async fn restore_backup_cursor(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let (sender, mut receiver) = tauri::async_runtime::channel(1);
+        window
+            .run_on_main_thread(move || {
+                #[link(name = "user32")]
+                extern "system" {
+                    fn ShowCursor(show: i32) -> i32;
+                }
+                // WebView2 can leave the UI thread's visibility count negative after typing.
+                // Repair hidden counts only; repeated dialogs must not inflate a visible count.
+                for attempt in 0..32 {
+                    let count = unsafe { ShowCursor(1) };
+                    if attempt == 0 && count > 0 {
+                        unsafe { ShowCursor(0) };
+                    }
+                    if count >= 0 {
+                        break;
+                    }
+                }
+                let _ = sender.blocking_send(());
+            })
+            .map_err(|error| error.to_string())?;
+        receiver
+            .recv()
+            .await
+            .ok_or("Could not restore the backup dialog cursor.")?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -205,12 +285,16 @@ pub fn run() {
             database_url,
             write_backup,
             read_backup,
+            restore_backup_cursor,
             password_status,
             setup_password,
             unlock_app,
+            continue_without_password,
             lock_app,
             require_unlocked,
-            change_password
+            change_password,
+            remove_app_password,
+            adopt_backup_password
         ])
         .run(tauri::generate_context!())
         .expect("error while running Qian");

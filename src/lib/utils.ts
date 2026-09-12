@@ -18,8 +18,7 @@ export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
 }
 
-export function todayIso(): string {
-  const now = new Date();
+export function todayIso(now = new Date()): string {
   const offset = now.getTimezoneOffset();
   return new Date(now.getTime() - offset * 60_000).toISOString().slice(0, 10);
 }

@@ -26,11 +26,27 @@ export async function initializeAppLock(): Promise<boolean> {
 
 export async function setupPassword(password: string): Promise<void> {
   if (isTauri()) return invoke("setup_password", { password });
-  if (localStorage.getItem(previewKey)) throw new Error("A password is already configured.");
+  if (await hasAppPassword()) throw new Error("A password is already configured.");
   if (!password.length) throw new Error("Password cannot be empty.");
   const salt = crypto.getRandomValues(new Uint8Array(16));
   localStorage.setItem(previewKey, JSON.stringify({ salt: encode(salt), hash: await previewHash(password, salt) }));
   previewUnlocked = true;
+}
+
+export async function hasAppPassword(): Promise<boolean> {
+  if (isTauri()) return invoke<boolean>("password_status");
+  return Boolean(localStorage.getItem(previewKey) ?? localStorage.getItem(legacyPreviewKey));
+}
+
+export async function continueWithoutPassword(): Promise<void> {
+  if (isTauri()) return invoke("continue_without_password");
+  if (await hasAppPassword()) throw new Error("Enter your password to unlock Qian.");
+  previewUnlocked = true;
+}
+
+export async function authorizeSensitiveAction(password: string): Promise<void> {
+  if (await hasAppPassword()) await unlockApp(password);
+  else await requireUnlocked();
 }
 
 export async function unlockApp(password: string): Promise<void> {
@@ -46,9 +62,31 @@ export async function requireUnlocked(): Promise<void> {
   if (!previewUnlocked) throw new Error("Qian is locked.");
 }
 
+export async function removeAppPassword(password: string): Promise<void> {
+  if (isTauri()) return invoke("remove_app_password", { password });
+  await unlockApp(password);
+  localStorage.removeItem(previewKey);
+  localStorage.removeItem(legacyPreviewKey);
+  previewUnlocked = false;
+}
+
 export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
   if (isTauri()) return invoke("change_password", { currentPassword, newPassword });
   await unlockApp(currentPassword); if (!newPassword.length) throw new Error("Password cannot be empty.");
   const salt = crypto.getRandomValues(new Uint8Array(16));
   localStorage.setItem(previewKey, JSON.stringify({ salt: encode(salt), hash: await previewHash(newPassword, salt) }));
+}
+
+// Called only after a backup has been validated, unlocked if needed, and its restore confirmed.
+export async function adoptBackupPassword(password: string | null): Promise<void> {
+  if (isTauri()) return invoke("adopt_backup_password", { password });
+  await requireUnlocked();
+  if (password === null) {
+    localStorage.removeItem(previewKey);
+    localStorage.removeItem(legacyPreviewKey);
+    return;
+  }
+  if (!password.length) throw new Error("Password cannot be empty.");
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  localStorage.setItem(previewKey, JSON.stringify({ salt: encode(salt), hash: await previewHash(password, salt) }));
 }

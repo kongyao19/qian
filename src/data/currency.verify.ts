@@ -25,7 +25,7 @@ assert.equal(currencyInUse(snapshot, "FAF"), true);
 assert.equal(currencyInUse(snapshot, "TYY"), false);
 await assert.rejects(() => store.deleteCurrency("FAF"), /used by an account/);
 await store.createTransaction({ kind: "expense", amount: 1000, rate: 200, currencyCode: "FAF",
-  accountId: account.id, destinationAccountId: null, category: "Food", date: "2026-09-10", effectiveAt: null, description: null,
+  accountId: account.id, destinationAccountId: null, category: "Lunch", date: "2026-09-10", effectiveAt: null, description: null,
   collections: [{ personName: "Family", amount: 200, collected: true, receivingAccountId: account.id,
     receivedCurrencyCode: "FAF", receivedAmount: 200, collectedDate: "2026-09-10" }] });
 snapshot = await store.getSnapshot();
