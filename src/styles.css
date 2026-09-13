@@ -295,7 +295,7 @@
   
   /* VIP Credit/Debit Style Wealth Account Cards */
   .account-card {
-    @apply relative flex h-[168px] flex-col rounded-2xl border p-5 text-left transition-all;
+    @apply relative flex min-h-[180px] flex-col rounded-2xl border p-5 text-left transition-all;
     background: linear-gradient(135deg, #ffffff 0%, #fdf8eb 100%);
     border-color: rgba(212, 175, 55, 0.25);
     box-shadow: 0 4px 18px rgba(90, 60, 20, 0.05);
@@ -314,7 +314,7 @@
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.18);
   }
   .account-card-colored .account-card-top, .account-card-colored .account-card-conversion { @apply text-white/85; }
-  .account-card-main { @apply flex min-h-0 w-full flex-1 flex-col text-left outline-none; }
+  .account-card-main { @apply flex w-full flex-1 shrink-0 flex-col text-left outline-none; }
   .account-card-main:focus-visible { @apply rounded-xl ring-4 ring-gold-200 ring-offset-2 ring-offset-transparent; }
   .account-card-footer { @apply mt-auto flex min-h-8 min-w-0 items-center justify-between gap-3; }
   .account-card-conversion { @apply min-w-0 truncate text-[10px] font-semibold; }
@@ -324,8 +324,8 @@
   .account-card-edit:hover { background-color: rgba(0, 0, 0, 0.3); border-color: rgba(255, 255, 255, 0.5); }
   .account-card-top { @apply flex items-center justify-between text-muted; }
   .mini-type { @apply text-[9px] font-black uppercase tracking-[.14em]; }
-  .account-name { @apply mt-5 truncate text-sm font-bold; }
-  .account-balance { @apply mt-1 truncate text-2xl font-black tracking-tight; }
+  .account-name { @apply mt-5 shrink-0 truncate text-sm font-bold leading-6; }
+  .account-balance { @apply mt-1 shrink-0 truncate text-2xl font-black tracking-tight; }
   .currency-summary-list { @apply mt-3 flex flex-col gap-2; }
   .currency-summary-row { @apply grid grid-cols-[minmax(110px,auto)_minmax(0,1fr)] items-baseline gap-x-5; }
   .opening { @apply mt-auto pt-3 text-[10px] text-muted; }
@@ -384,8 +384,10 @@
   .label { @apply block text-xs font-bold text-[#4e3d24]; }
   .field-hint { @apply text-[10px] leading-4 text-muted font-medium; }
   .field-error { @apply text-[11px] font-bold text-[#b23c38]; }
-  .color-picker { @apply mt-2 flex flex-wrap gap-2; }
-  .color-picker button { @apply grid h-9 w-9 place-items-center rounded-full border-2 border-white text-white shadow-sm outline-none ring-offset-2 focus-visible:ring-2 focus-visible:ring-gold-500; }
+  .account-color-options { @apply pb-3 pt-2; }
+  .color-picker { @apply grid grid-cols-8 justify-items-center gap-x-2 gap-y-3; }
+  .color-picker-toggle { @apply mx-auto mt-3 flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold text-muted hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-gold-500; }
+  .color-picker button { @apply grid aspect-square w-full max-w-9 place-items-center rounded-full border-2 border-white text-white shadow-sm outline-none ring-offset-2 focus-visible:ring-2 focus-visible:ring-gold-500; }
   .color-picker button.selected { @apply ring-2 ring-ink; }
   .account-color-preview { @apply mt-3 flex items-center justify-between rounded-xl px-4 py-3 text-sm font-bold text-white shadow-sm; }
   .form-stack { @apply space-y-4; }

@@ -48,8 +48,11 @@ export function formatMoney(minor: number, currency: string): string {
   }).format(minor / 100);
 }
 
-export function formatNativeMoney(minor: number, currency: string): string {
-  return `${currency} ${(minor / 100).toFixed(2)}`;
+export function formatNativeMoney(minor: number, currency: string, useGrouping = false): string {
+  const amount = useGrouping
+    ? (minor / 100).toLocaleString("en-MY", { useGrouping: true, minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : (minor / 100).toFixed(2);
+  return `${currency} ${amount}`;
 }
 
 export function formatDate(iso: string): string {

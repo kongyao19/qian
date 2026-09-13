@@ -7,7 +7,7 @@ import type {
   TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput, TransactionKind, ValuationInput,
 } from "../data/types";
 import { DEFAULT_EXPENSE_CATEGORIES } from "../data/types";
-import { ACCOUNT_COLORS } from "../data/types";
+import { ACCOUNT_COLORS, ACCOUNT_COLOR_OPTIONS } from "../data/types";
 import { collectionReceivingAccounts } from "../data/validation";
 import { accountCurrencies, accountCurrency, toMyr } from "../data/currency";
 import { accountTextColor, errorMessage, moneyInput, parseMoney, todayIso } from "../lib/utils";
@@ -94,6 +94,7 @@ export function AccountDialog({ open, onOpenChange, currencies, account, default
   const [type, setType] = useState<AccountType>(defaultType);
   const [opening, setOpening] = useState("0.00");
   const [color, setColor] = useState<string>(ACCOUNT_COLORS[0]);
+  const [colorsExpanded, setColorsExpanded] = useState(false);
   const [currencyCode, setCurrencyCode] = useState("MYR"); const [rate, setRate] = useState("1.00");
   const [additionalCurrencies, setAdditionalCurrencies] = useState<Array<{ currencyCode: string; opening: string; rate: string }>>([]);
   const [nextCurrency, setNextCurrency] = useState("");
@@ -102,6 +103,7 @@ export function AccountDialog({ open, onOpenChange, currencies, account, default
   const nameRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!open) return;
+    setColorsExpanded(false);
     setName(account?.name || ""); setType(accountDialogType(account, defaultType));
     setOpening(account ? moneyInput(account.openingBalance) : "0.00"); setColor(account?.color || ACCOUNT_COLORS[0]);
     const holdings = account ? accountCurrencies(account) : [];
@@ -182,7 +184,14 @@ export function AccountDialog({ open, onOpenChange, currencies, account, default
       </section>)}
       {!tngManaged && type === "liquid" && <Field label="Add another currency (optional)" htmlFor="additional-currency" hint="Click to view all currencies, or type to search."><div className="form-grid"><CurrencyPicker id="additional-currency" currencies={currencies.filter((item) => item.code !== currencyCode && !additionalCurrencies.some((row) => row.currencyCode === item.code))} value={nextCurrency} disabled={false} onChange={setNextCurrency} onAddCurrency={() => openCurrencyDialog("additional")} /><Button type="button" variant="secondary" disabled={!nextCurrency} onClick={() => { setAdditionalCurrencies((rows) => [...rows, { currencyCode: nextCurrency, opening: "0.00", rate: nextCurrency === "MYR" ? "1.00" : "0.00" }]); setNextCurrency(""); }}><Plus size={14} /> Add currency</Button></div></Field>}
       <Field label="Card color" htmlFor="account-color-preview">
-        <div className="color-picker" role="radiogroup" aria-label="Account card color">{ACCOUNT_COLORS.map((option) => <button key={option} type="button" role="radio" aria-checked={color === option} aria-label={`Select ${option} account color`} className={color === option ? "selected" : ""} style={{ backgroundColor: option, color: accountTextColor(option) }} onClick={() => setColor(option)}>{color === option && <Check size={16} />}</button>)}</div>
+        <div className="account-color-options">
+          <div id="account-color-options" role="radiogroup" aria-label="Account card color" className="color-picker">
+            {(colorsExpanded ? ACCOUNT_COLOR_OPTIONS : ACCOUNT_COLOR_OPTIONS.slice(0, 8)).map((option) =>
+              <button key={option.value} type="button" role="radio" aria-checked={color === option.value} aria-label={`Select ${option.name} account color`} title={option.name} className={color === option.value ? "selected" : ""} style={{ backgroundColor: option.value, color: accountTextColor(option.value) }} onClick={() => setColor(option.value)}>{color === option.value && <Check size={16} />}</button>
+            )}
+          </div>
+          {!colorsExpanded && <button type="button" className="color-picker-toggle" aria-expanded={false} aria-controls="account-color-options" onClick={() => setColorsExpanded(true)}>More colors<ChevronDown size={14} /></button>}
+        </div>
         <div id="account-color-preview" className="account-color-preview" style={{ backgroundColor: color, color: accountTextColor(color) }}><span>{name.trim() || "Account preview"}</span><strong>{moneyInput(parseMoney(opening) || 0)}</strong></div>
       </Field>
     </form>
