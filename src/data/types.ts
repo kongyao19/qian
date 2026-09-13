@@ -182,6 +182,6 @@ export interface DataStore {
   deleteTngCheckpoint(id: string): Promise<void>;
   updateSettings(input: Partial<Settings>): Promise<void>;
   restore(backup: QianBackup): Promise<void>;
-  restoreBackupFile(content: string, password?: string | null): Promise<void>;
+  restoreBackupFile(content: string, password?: string | null, currentPassword?: string): Promise<void>;
   reset(password: string): Promise<void>;
 }

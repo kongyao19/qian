@@ -1,3 +1,4 @@
+import { verifyInvestments } from "./investments.verify";
 import { accountDialogType, defaultCashAccountId, selectableCategories, standardTransactionAccounts, transactionCategoryOnOpen } from "../components/forms";
 import { expenseCollectionSummary, filterTransactions, transactionTotals } from "../components/views";
 import { categoryPercentage, stableCategoryColor } from "../components/spending-donut";
@@ -299,5 +300,7 @@ await deletionStore.deleteAccount(b.id);
 const deletionState = await deletionStore.getSnapshot();
 equal(balancesByAccount(deletionState)[a.id], sourceBalanceBeforeDeletion, "deleting a transfer destination does not refund the source account");
 ok(deletionState.transactions.some((item) => item.id === "transfer"), "account deletion preserves linked transfers");
+
+await verifyInvestments();
 
 console.log(`Qian verification passed: ${checks} focused checks.`);

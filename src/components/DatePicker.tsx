@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { todayIso } from "../lib/utils";
 import { MonthPicker } from "./prosperity";
@@ -24,12 +24,37 @@ export function DatePicker({ id, value, onChange, disabled = false, "aria-label"
   const popupId = `${id || generatedId}-calendar`;
   const trigger = useRef<HTMLButtonElement>(null);
   const grid = useRef<HTMLDivElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
   const focusDay = useRef(false);
   const [open, setOpen] = useState(false);
   const [month, setMonth] = useState((value || todayIso()).slice(0, 7));
   const [active, setActive] = useState(value || todayIso());
+  useLayoutEffect(() => {
+    const calendar = popup.current;
+    const button = trigger.current;
+    const dialog = button?.closest<HTMLElement>(".dialog-content");
+    if (!open || !calendar || !button || !dialog) return;
+    function position() {
+      const bounds = dialog!.getBoundingClientRect();
+      const anchor = button!.getBoundingClientRect();
+      const width = Math.min(300, dialog!.clientWidth - 16);
+      calendar!.style.width = `${width}px`;
+      calendar!.style.maxHeight = `${dialog!.clientHeight - 16}px`;
+      const height = calendar!.offsetHeight;
+      const below = anchor.bottom - bounds.top - dialog!.clientTop + 8;
+      const above = anchor.top - bounds.top - dialog!.clientTop - height - 8;
+      calendar!.style.left = `${Math.max(8, Math.min(anchor.left - bounds.left - dialog!.clientLeft, dialog!.clientWidth - width - 8))}px`;
+      calendar!.style.top = `${Math.max(8, Math.min(below + height <= dialog!.clientHeight - 8 ? below : above, dialog!.clientHeight - height - 8))}px`;
+    }
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(dialog); observer.observe(calendar);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    return () => { observer.disconnect(); window.removeEventListener("resize", position); window.removeEventListener("scroll", position, true); };
+  }, [open]);
   useEffect(() => {
-    if (open && focusDay.current) { grid.current?.querySelector<HTMLButtonElement>(`[data-date="${active}"]`)?.focus(); focusDay.current = false; }
+    if (open && focusDay.current) { grid.current?.querySelector<HTMLButtonElement>(`[data-date="${active}"]`)?.focus({ preventScroll: true }); focusDay.current = false; }
   }, [open, active, month]);
   function close(restoreFocus = true) { setOpen(false); if (restoreFocus) trigger.current?.focus(); }
   function choose(date: string) { onChange(date); close(); }
@@ -46,7 +71,7 @@ export function DatePicker({ id, value, onChange, disabled = false, "aria-label"
         if (open) close();
         else { const date = value || todayIso(); setMonth(date.slice(0, 7)); setActive(date); focusDay.current = true; setOpen(true); }
       }}><span>{value ? value.split("-").reverse().join("/") : "dd/mm/yyyy"}</span><CalendarDays size={16} /></button>
-    {open && <div id={popupId} className="month-popover date-popover" role="dialog" aria-label={`Choose ${label.toLowerCase()}`}>
+    {open && <div ref={popup} id={popupId} className="month-popover date-popover" role="dialog" aria-label={`Choose ${label.toLowerCase()}`}>
       <div className="date-navigation"><button type="button" aria-label="Previous month" disabled={month <= "1900-01"} onClick={() => shiftMonth(-1)}><ChevronLeft size={17} /></button>
         <MonthPicker value={month} onChange={changeMonth} label="Calendar month" />
         <button type="button" aria-label="Next month" disabled={month >= "2100-12"} onClick={() => shiftMonth(1)}><ChevronRight size={17} /></button></div>

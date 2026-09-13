@@ -13,7 +13,7 @@ function encodeBytes(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function decodeBytes(value: string): Uint8Array {
+function decodeBytes(value: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
 }
 
@@ -52,7 +52,7 @@ export async function serializeBackup(snapshot: Snapshot, password: string | nul
   return content;
 }
 
-async function backupKey(password: string, salt: Uint8Array): Promise<CryptoKey> {
+async function backupKey(password: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
   if (!password) throw new Error("Enter the backup password.");
   const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations: ITERATIONS }, material,

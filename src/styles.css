@@ -191,7 +191,7 @@
   .spending-empty p { @apply mt-1.5 max-w-xs text-xs leading-5 text-muted; }
   .category-manager { @apply p-0; }
   .category-manager-heading { @apply hidden; }
-  .category-create { @apply my-4 grid grid-cols-[120px_minmax(0,1fr)_88px] gap-2; }
+  .category-create { @apply my-4 grid grid-cols-[150px_minmax(0,1fr)_88px] gap-2; }
   .category-add-button { @apply w-[88px] min-w-[88px] rounded-xl px-4; }
   .category-add-button:disabled { background: #eddda8; border-color: #dfc67a; box-shadow: none; color: #8c7751; opacity: 1; }
   .category-groups { @apply grid grid-cols-2 gap-4; }
@@ -343,7 +343,7 @@
   .account-hero .button-primary { @apply bg-[#fffdf7] text-gold-700 hover:bg-gold-50; }
   .detail-metrics { @apply grid grid-cols-3 gap-3; }
   .detail-metrics .card { @apply flex flex-col gap-1 p-4; }
-  .detail-metrics span { @apply text-[10px] font-bold uppercase tracking-[.08em] text-muted; }
+  .detail-metrics .card > span { @apply text-[10px] font-bold uppercase tracking-[.08em] text-muted; }
   .detail-metrics strong { @apply text-base font-extrabold; }
   .currency-balance-filter { @apply cursor-pointer text-left transition-colors hover:border-gold-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500; }
   .currency-balance-filter.active { border-color: #b98b22; background: #fff0c4; box-shadow: inset 0 0 0 1px #b98b22; }
@@ -466,15 +466,14 @@
     box-shadow: 0 25px 60px -12px rgba(90, 60, 20, 0.28);
     animation: dialog-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
   }
-  .dialog-title { @apply text-xl font-black tracking-tight text-[#2b1f0d]; }
-  .dialog-description { @apply mt-1 text-xs leading-5 text-muted; }
+  .dialog-title { @apply text-xl font-black tracking-tight; color: #fff7e7; }
+  .dialog-description { @apply mt-1 text-xs leading-5; color: #ffe4d6; }
   .dialog-body { @apply min-h-0 overflow-y-auto p-6; }
   .dialog-alert { @apply flex shrink-0 items-center gap-2.5 border-t border-[#e7b6a9] bg-[#fff0eb] px-6 py-3 text-xs font-semibold text-[#b23c38]; }
   .dialog-alert svg { @apply shrink-0; }
   .dialog-footer {
     @apply flex shrink-0 items-center justify-end flex-wrap gap-3 px-6 py-4;
-    background: linear-gradient(180deg, #fffdf8 0%, #fbf3df 100%);
-    border-top: 1px solid rgba(212, 175, 55, 0.22);
+    border-top: 1px solid #d7a16c;
   }
   .confirm-overlay { @apply fixed inset-0 z-[60] grid place-items-center bg-[#000000]/45 p-4 backdrop-blur-[2px]; }
   .confirm-card { @apply w-full max-w-md rounded-2xl border border-white/60 bg-surface p-6 text-center shadow-lift; animation: dialog-in 180ms ease-out; }
@@ -487,10 +486,9 @@
   .restore-summary p { @apply text-xs leading-5 text-muted; }
   .restore-summary strong { @apply font-extrabold text-ink; }
   .toast-region { @apply pointer-events-none fixed bottom-5 right-5 z-[80] flex w-max flex-col items-end gap-2; }
-  .toast { @apply pointer-events-auto flex w-fit items-center justify-between gap-3 rounded-xl border border-gold-100 bg-[#fff7df] px-4 py-3 text-xs font-bold text-gold-700 shadow-lg; max-width: min(330px, calc(100vw - 32px)); animation: toast-in 220ms ease-out; }
+  .toast { @apply pointer-events-auto flex w-fit items-center justify-between gap-3 rounded-xl border border-[#d7a16c] px-4 py-3 text-xs font-bold shadow-lg; max-width: min(330px, calc(100vw - 32px)); animation: toast-in 220ms ease-out; }
   .toast > span { @apply min-w-0 break-words; }
-  .toast.error { @apply border-[#e7b6a9] bg-[#fff0eb] text-[#b23c38]; }
-  .toast button { @apply shrink-0 rounded-md p-1 hover:bg-black/5; }
+  .toast button { @apply shrink-0 rounded-md p-1 hover:bg-white/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white; }
   .app-state { @apply flex min-h-screen flex-col items-center justify-center gap-4 bg-canvas px-6 text-center text-sm text-muted; }
   .access-shell { @apply relative min-h-screen overflow-hidden bg-canvas; isolation: isolate; }
   .access-main { @apply relative z-10 mx-auto grid min-h-screen max-w-[1120px] grid-cols-[minmax(0,1fr)_420px] items-center gap-28 px-10 py-14; }
@@ -641,8 +639,11 @@
   .art-item.item-coin-4 { right: 14%; top: 58%; transform: rotate(-8deg); }
   .art-item.item-coin-5 { right: 45%; bottom: 26%; transform: rotate(18deg); }
   .art-item.item-coin-6 { right: 28%; top: 48%; transform: rotate(-24deg); }
-  .sidebar {
+  .sidebar, .dialog-header, .dialog-footer, .toast {
     background: radial-gradient(ellipse at 0% 0%, rgba(250,211,116,.16), transparent 45%), linear-gradient(180deg, #c52a3f, #a81325 52%, #7d0c18);
+    color: #fff7e7;
+  }
+  .sidebar {
     border-right-color: #d7a16c;
     box-shadow: 4px 0 24px rgba(132,36,48,.09);
   }
@@ -721,7 +722,7 @@
   .stat-card-accent .stat-value { color: #fff5df; text-shadow: 0 1px 2px rgba(74,5,16,.3); }
   .stat-card-accent .stat-top, .stat-card-accent .stat-value, .stat-card-accent .stat-hint { position: relative; }
   .stats-grid.three { @apply grid-cols-3; }
-  .dialog-footer .text-red-700 { color: #b23c38; }
+  .dialog-footer .text-red-700 { color: #ffd3cc; }
   .stat-hint { @apply leading-5 font-semibold text-muted; }
 
   /* Premium Dimensional Buttons */
@@ -828,7 +829,9 @@
   .field:focus { box-shadow: 0 0 0 3px rgba(212,175,55,.18); }
   .form-stack { @apply space-y-5; }
   .form-grid { @apply gap-4; }
-  .dialog-header { @apply relative shrink-0 border-b border-gold-200/50 bg-gradient-to-r from-[#fffbf0] to-[#fef8e7] py-5 pl-6 pr-16; }
+  .dialog-header { @apply relative shrink-0 border-b py-5 pl-6 pr-16; border-color: #d7a16c; }
+  .dialog-header .button-ghost, .dialog-footer .button-ghost { color: #fff7e7; }
+  .dialog-header .button-ghost:hover, .dialog-footer .button-ghost:hover { background-color: rgba(255,239,205,.14); color: #fff9ed; }
   .dialog-body { @apply p-6; }
   .dialog-body:empty, .dialog-body:has(> form:only-child:empty) { display: none; }
   .dialog-header > div { @apply min-w-0; }
@@ -908,12 +911,12 @@
   .date-trigger > svg { @apply shrink-0 text-muted; }
   .date-picker > .date-popover { left: 0; right: auto; width: min(300px, calc(100vw - 48px)); text-transform: none; letter-spacing: normal; }
   .collection-received .date-popover { left: auto; right: 0; }
+  .dialog-content .date-popover { position: fixed; right: auto; margin: 0; overflow-y: auto; animation: none; }
   .date-navigation { @apply mb-3 grid grid-cols-[2rem_minmax(0,1fr)_2rem] items-center gap-1; }
   .date-navigation > .month-picker { @apply min-w-0 w-full; }
   .date-navigation > button { @apply grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-gold-50 disabled:opacity-30; }
-  .date-navigation .month-picker-trigger { @apply gap-1 px-2 py-2 text-xs; }
-  .dialog-body .date-navigation .month-picker-trigger { @apply justify-center; }
-  .dialog-body .date-navigation .month-picker-trigger > svg { display: none; }
+  .date-navigation .month-picker-trigger { @apply justify-center gap-1 px-2 py-2 text-xs; }
+  .date-navigation .month-picker-trigger > svg { display: none; }
   .date-navigation .month-popover { @apply mt-1; left: 50%; right: auto; width: 280px; transform: translateX(-50%); animation: none; }
   .date-weekdays, .date-grid { @apply grid grid-cols-7 gap-1; }
   .date-weekdays { @apply mb-1 text-center text-[10px] font-semibold text-muted; }
@@ -986,8 +989,8 @@
 
 /* Keep text buttons comfortably sized even when they sit inside narrow flex rows. */
 /* Dialog delete actions share the expense icon's soft red palette. */
-.dialog-content :is(.button-danger, .collection-remove) {
-  background: linear-gradient(145deg, #ffe5dc, #f7cebe);
+.dialog-content .button-danger {
+  background: #ffe5dc;
   color: #a3462f;
   border-color: #eab6a6;
   box-shadow: none;

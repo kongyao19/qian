@@ -21,14 +21,13 @@ function transactionDelta(transaction: FinanceTransaction, accountId: string, cu
   return 0;
 }
 
-export function accountBalance(
+function balanceEvents(
   account: Account,
   transactions: FinanceTransaction[],
   valuations: Valuation[],
   collections: ExpenseCollection[] = [],
   currencyCode = account.currencyCode,
-  baseline?: TngCheckpoint,
-): number {
+): BalanceEvent[] {
   const events: BalanceEvent[] = [
     ...transactions
       .filter((item) => (item.accountId === account.id && item.currencyCode === currencyCode) || (item.destinationAccountId === account.id && (item.destinationCurrencyCode || item.currencyCode) === currencyCode))
@@ -49,18 +48,39 @@ export function accountBalance(
     ...collections
       .filter((item) => item.collected && item.receivingAccountId === account.id && item.receivedCurrencyCode === currencyCode && item.collectedDate)
       .map((collection) => ({ kind: "collection" as const, date: collection.collectedDate!, createdAt: collection.updatedAt, collection })),
-  ].sort((a, b) => `${a.date}|${a.createdAt}|${a.kind}`.localeCompare(`${b.date}|${b.createdAt}|${b.kind}`));
+  ];
+  return events.sort((a, b) => balanceEventOrder(a).localeCompare(balanceEventOrder(b)));
+}
 
-  return events.filter((event) => !baseline || entryOrder(event.date, event.createdAt) > checkpointOrder(baseline)).reduce((balance, event) => {
-    if (event.kind === "valuation") return event.valuation.value;
-    if (event.kind === "collection") return balance + (event.collection.receivedAmount ?? event.collection.amount);
-    return balance + transactionDelta(event.transaction, account.id, currencyCode);
-  }, baseline?.reportedBalance ?? accountCurrencies(account).find((item) => item.currencyCode === currencyCode)?.openingBalance ?? 0);
+function balanceEventOrder(event: BalanceEvent): string {
+  const item = event.kind === "transaction" ? event.transaction : event.kind === "valuation" ? event.valuation : event.collection;
+  return `${event.date}|${event.createdAt}|${event.kind}|${item.id}`;
+}
+
+function applyBalanceEvent(balance: number, event: BalanceEvent, account: Account, currencyCode: string): number {
+  if (event.kind === "valuation") return event.valuation.value;
+  if (event.kind === "collection") return balance + (event.collection.receivedAmount ?? event.collection.amount);
+  return balance + transactionDelta(event.transaction, account.id, currencyCode);
+}
+
+export function accountBalance(account: Account, transactions: FinanceTransaction[], valuations: Valuation[], collections: ExpenseCollection[] = [], currencyCode = account.currencyCode, baseline?: TngCheckpoint): number {
+  return balanceEvents(account, transactions, valuations, collections, currencyCode)
+    .filter((event) => !baseline || entryOrder(event.date, event.createdAt) > checkpointOrder(baseline))
+    .reduce((balance, event) => applyBalanceEvent(balance, event, account, currencyCode),
+      baseline?.reportedBalance ?? accountCurrencies(account).find((item) => item.currencyCode === currencyCode)?.openingBalance ?? 0);
 }
 
 function tngBaseline(snapshot: Snapshot, accountId: string) {
   const card = snapshot.tngCards.find((item) => item.accountId === accountId);
   return card ? snapshot.tngCheckpoints.filter((item) => item.cardId === card.id).sort((a, b) => checkpointOrder(a).localeCompare(checkpointOrder(b)))[0] : undefined;
+}
+
+export function valuationChange(snapshot: Snapshot, account: Account, valuation: Valuation) {
+  const order = balanceEventOrder({ kind: "valuation", date: valuation.date, createdAt: valuation.createdAt, valuation });
+  const previous = balanceEvents(account, snapshot.transactions, snapshot.valuations, snapshot.expenseCollections)
+    .filter((event) => balanceEventOrder(event).localeCompare(order) < 0)
+    .reduce((balance, event) => applyBalanceEvent(balance, event, account, account.currencyCode), account.openingBalance);
+  return { previous, change: valuation.value - previous };
 }
 
 export function currencyBalancesByAccount(snapshot: Snapshot): Record<string, Record<string, number>> {
@@ -102,20 +122,98 @@ export function totalForTypeResult(snapshot: Snapshot, type: AccountType): { amo
   return { amount, complete };
 }
 
-export function investmentMoneyIn(snapshot: Snapshot, accountId?: string): number {
-  const investmentIds = new Set(snapshot.accounts.filter((account) => account.type === "investment" && !account.deletedAt && (!accountId || account.id === accountId)).map((account) => account.id));
-  const opening = snapshot.accounts.filter((account) => investmentIds.has(account.id)).reduce((sum, account) => sum + accountCurrencies(account).reduce((subtotal, item) => subtotal + (toMyr(item.openingBalance, item.currentRate) ?? 0), 0), 0);
-  return snapshot.transactions.reduce((total, transaction) => {
-    if (transaction.kind !== "transfer") return total;
-    if (transaction.destinationAccountId && investmentIds.has(transaction.destinationAccountId) && !investmentIds.has(transaction.accountId)) return total + (transaction.destinationMyrAmount ?? transaction.myrAmount ?? 0);
-    if (investmentIds.has(transaction.accountId) && (!transaction.destinationAccountId || !investmentIds.has(transaction.destinationAccountId))) return total - (transaction.myrAmount ?? 0);
-    return total;
-  }, opening);
+// Reporting entries are derived from the original movement; only the original is saved/edited.
+type InvestmentSource = { kind: "transaction" | "valuation"; id: string; accountId: string };
+type InvestmentEntry = FinanceTransaction & { investmentSource?: InvestmentSource };
+export function investmentSource(transaction: FinanceTransaction): InvestmentSource | undefined {
+  return (transaction as InvestmentEntry).investmentSource;
+}
+
+function portion(total: number | null, amount: number, whole: number): number | null {
+  return total === null ? null : amount === whole ? total : Math.round(total * (amount / whole));
+}
+
+export function investmentSummary(snapshot: Snapshot, account: Account, strict = false) {
+  let balance = account.openingBalance;
+  let invested = account.openingBalance;
+  const rate = account.currencyCode === "MYR" ? 100 : accountCurrencies(account)[0]?.currentRate ?? null;
+  let actual = 0;
+  let realizedLoss = 0;
+  const withdrawals = new Map<string, InvestmentEntry[]>();
+  const losses: InvestmentEntry[] = [];
+  for (const event of balanceEvents(account, snapshot.transactions, snapshot.valuations, snapshot.expenseCollections)) {
+    if (event.kind === "transaction" && event.transaction.kind === "transfer") {
+      const item = { ...event.transaction, rate, myrAmount: toMyr(event.transaction.amount, rate),
+        destinationMyrAmount: toMyr(event.transaction.destinationAmount ?? event.transaction.amount, rate) };
+      if (item.accountId === account.id) {
+        if (strict && item.amount > balance) throw new Error(`Withdrawal exceeds the available value. Update the withdrawal or earlier entries first.`);
+        const gain = Math.min(item.amount, Math.max(0, balance - invested + realizedLoss));
+        const principal = item.amount - gain;
+        const gainMyr = portion(item.myrAmount, gain, item.amount);
+        const receivedGain = portion(item.destinationAmount ?? item.amount, gain, item.amount)!;
+        const receivedGainMyr = portion(item.destinationMyrAmount, gain, item.amount);
+        const source: InvestmentSource = { kind: "transaction", id: item.id, accountId: account.id };
+        const entries: InvestmentEntry[] = [];
+        if (gain) entries.push({ ...item, id: `${item.id}:gain`, kind: "income", amount: gain, myrAmount: gainMyr,
+          destinationAmount: receivedGain, destinationMyrAmount: receivedGainMyr,
+          category: "Investment gain", investmentSource: source });
+        if (principal) entries.push({ ...item, id: `${item.id}:principal`, amount: principal,
+          myrAmount: item.myrAmount === null ? null : item.myrAmount - (gainMyr ?? 0),
+          destinationAmount: (item.destinationAmount ?? item.amount) - receivedGain,
+          destinationMyrAmount: item.destinationMyrAmount === null ? null : item.destinationMyrAmount - (receivedGainMyr ?? 0), investmentSource: source });
+        withdrawals.set(item.id, entries);
+        invested = Math.max(realizedLoss, invested - principal);
+        actual += gain;
+      } else {
+        invested += item.destinationAmount ?? item.amount;
+      }
+    }
+    balance = applyBalanceEvent(balance, event, account, account.currencyCode);
+    if (balance === 0 && invested > realizedLoss && event.kind !== "collection") {
+      const item = event.kind === "transaction" ? event.transaction : event.valuation;
+      const loss = invested - realizedLoss;
+      losses.push({ id: `${item.id}:loss:${account.id}`, kind: "expense", amount: loss, myrAmount: toMyr(loss, rate),
+        rate, currencyCode: account.currencyCode,
+        accountId: account.id, destinationAccountId: null, destinationAmount: null, destinationMyrAmount: null, destinationCurrencyCode: null,
+        category: "Investment loss", description: null, date: event.date, effectiveAt: null,
+        createdAt: event.createdAt, updatedAt: event.createdAt, systemManaged: false, tngCheckpointId: null, intervalStart: null, intervalEnd: null,
+        investmentSource: { kind: event.kind, id: item.id, accountId: account.id } });
+      actual -= loss;
+      realizedLoss += loss;
+    }
+  }
+  // Recorded losses remain in money invested, but no longer count as unrealized.
+  const unrealized = balance - invested + realizedLoss;
+  return { balance, invested, investedMyr: toMyr(invested, rate) ?? 0, actual, actualMyr: toMyr(actual, rate) ?? 0,
+    unrealized, unrealizedMyr: toMyr(unrealized, rate), withdrawals, losses };
+}
+
+export function reportingTransactions(snapshot: Snapshot): FinanceTransaction[] {
+  const withdrawals = new Map<string, InvestmentEntry[]>(); const losses: InvestmentEntry[] = [];
+  for (const account of snapshot.accounts.filter((item) => item.type === "investment")) {
+    const summary = investmentSummary(snapshot, account);
+    summary.withdrawals.forEach((entries, id) => withdrawals.set(id, entries));
+    losses.push(...summary.losses);
+  }
+  return [...snapshot.transactions.flatMap((item) => withdrawals.get(item.id) ?? [item]), ...losses];
+}
+
+export function validateInvestmentHistory(snapshot: Snapshot, accountIds?: Array<string | null>) {
+  snapshot.accounts.filter((account) => account.type === "investment" && !account.deletedAt && (!accountIds || accountIds.includes(account.id)))
+    .forEach((account) => investmentSummary(snapshot, account, true));
+}
+
+export function investmentMoneyIn(snapshot: Snapshot, accountId?: string, currencyCode?: string): number {
+  return snapshot.accounts.filter((account) => account.type === "investment" && !account.deletedAt && (!accountId || account.id === accountId) && (!currencyCode || account.currencyCode === currencyCode))
+    .reduce((total, account) => {
+      const summary = investmentSummary(snapshot, account);
+      return total + (currencyCode ? summary.invested : summary.investedMyr);
+    }, 0);
 }
 
 export function monthTotals(snapshot: Snapshot, month: string) {
   const liquidIds = new Set(snapshot.accounts.filter((account) => account.type === "liquid").map((account) => account.id));
-  const transactions = snapshot.transactions.filter((item) => item.date.startsWith(month) && liquidIds.has(item.accountId));
+  const transactions = reportingTransactions(snapshot).filter((item) => item.date.startsWith(month) && (liquidIds.has(item.accountId) || investmentSource(item)));
   const income = transactions
     .filter((item) => reportingKind(item) === "income")
     .reduce((sum, item) => sum + (item.myrAmount ?? 0), 0);
@@ -145,7 +243,7 @@ export function monthTotals(snapshot: Snapshot, month: string) {
 }
 
 export function accountActivity(snapshot: Snapshot, accountId: string) {
-  const transactions = snapshot.transactions.filter(
+  const transactions = reportingTransactions(snapshot).filter(
     (item) => item.accountId === accountId || item.destinationAccountId === accountId,
   );
   const valuations = snapshot.valuations.filter((item) => item.accountId === accountId);

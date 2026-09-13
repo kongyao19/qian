@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { newId } from "../lib/utils";
 import { adoptBackupPassword, authorizeSensitiveAction, hasAppPassword, initializeAppLock, removeAppPassword, requireUnlocked } from "./auth";
 import { backupRequiresPassword, decryptBackup, parseBackup } from "./backup";
+import { validateInvestmentHistory } from "./calculations";
 import { reconcileTng } from "./tng";
 import type {
   Account, AccountInput, Category, CategoryInput, CurrencyDefinition, DataStore, ExpenseCollection, FinanceTransaction, QianBackup,
@@ -17,8 +18,8 @@ import {
 function clone<T>(value: T): T { return structuredClone(value); }
 // Keep entry order deterministic even when consecutive saves share a millisecond.
 function nextRecordedAt(snapshot: Snapshot): string {
-  const latest = [...snapshot.transactions, ...snapshot.tngCheckpoints, ...snapshot.expenseCollections]
-    .reduce((max, item) => Math.max(max, Date.parse(item.createdAt) || 0, Date.parse(item.updatedAt) || 0), 0);
+  const latest = [...snapshot.transactions, ...snapshot.valuations, ...snapshot.tngCheckpoints, ...snapshot.expenseCollections]
+    .reduce((max, item) => Math.max(max, Date.parse(item.createdAt) || 0, ("updatedAt" in item ? Date.parse(item.updatedAt) : 0) || 0), 0);
   return new Date(Math.max(Date.now(), latest + 1)).toISOString();
 }
 function initialSnapshot(): Snapshot {
@@ -108,11 +109,17 @@ abstract class SnapshotStore implements DataStore {
     if (index < 0 || snapshot.accounts[index].deletedAt) throw new Error("Account not found.");
     const current = snapshot.accounts[index]; const now = nextRecordedAt(snapshot);
     const requested = input.currencyBalances || accountCurrencies(current);
+    const hasHistory = current.openingBalance !== 0
+      || snapshot.transactions.some((item) => item.accountId === id || item.destinationAccountId === id)
+      || snapshot.valuations.some((item) => item.accountId === id)
+      || snapshot.expenseCollections.some((item) => item.receivingAccountId === id);
+    if (input.type !== current.type && hasHistory) throw new Error("An account with a balance or activity cannot change type.");
     if (input.type === "investment" && requested.length !== 1) throw new Error("Investment accounts support only one currency.");
     if (requested.some((holding) => !snapshot.currencies.some((item) => item.code === holding.currencyCode))) throw new Error("Choose only valid currencies.");
     const usedCodes = new Set(snapshot.transactions.flatMap((item) => item.accountId === id ? [item.currencyCode] : item.destinationAccountId === id ? [item.destinationCurrencyCode || item.currencyCode] : []));
     accountCurrencies(current).filter((item) => item.openingBalance !== 0).forEach((item) => usedCodes.add(item.currencyCode));
     snapshot.expenseCollections.filter((item) => item.receivingAccountId === id && item.receivedCurrencyCode).forEach((item) => usedCodes.add(item.receivedCurrencyCode!));
+    if (snapshot.valuations.some((item) => item.accountId === id)) usedCodes.add(current.currencyCode);
     if ([...usedCodes].some((code) => !requested.some((item) => item.currencyCode === code))) throw new Error("A currency with transaction history cannot be removed from this account.");
     if (snapshot.tngCards.some((card) => card.accountId === id)) {
       if (input.type !== "liquid") throw new Error("A TNG card must remain Liquid cash.");
@@ -122,7 +129,7 @@ abstract class SnapshotStore implements DataStore {
     const currencyBalances = requested.map((item) => ({ ...item, currentRate: item.currencyCode === "MYR" ? 100 : item.currentRate, rateUpdatedAt: oldByCode.get(item.currencyCode)?.currentRate === item.currentRate ? oldByCode.get(item.currencyCode)!.rateUpdatedAt : now }));
     const primary = currencyBalances[0];
     const account = { ...snapshot.accounts[index], ...input, openingBalance: primary.openingBalance, currencyCode: primary.currencyCode, currentRate: primary.currentRate, currencyBalances, rateUpdatedAt: primary.rateUpdatedAt, name: input.name.trim(), updatedAt: now };
-    snapshot.accounts[index] = account; await this.commit(snapshot); return account;
+    snapshot.accounts[index] = account; validateInvestmentHistory(snapshot, [id]); await this.commit(snapshot); return account;
   }
 
   async deleteAccount(id: string) {
@@ -130,10 +137,11 @@ abstract class SnapshotStore implements DataStore {
     const account = snapshot.accounts.find((item) => item.id === id);
     if (!account || account.deletedAt) throw new Error("Account not found.");
     const cardIds = new Set(snapshot.tngCards.filter((item) => item.accountId === id).map((item) => item.id));
-    const removedTransactionIds = new Set(snapshot.transactions.filter((item) => item.kind !== "transfer" && item.accountId === id).map((item) => item.id));
-    snapshot.expenseCollections = snapshot.expenseCollections.filter((item) => !removedTransactionIds.has(item.transactionId) && item.receivingAccountId !== id);
+    const preserveHistory = account.type === "investment";
+    const removedTransactionIds = new Set(snapshot.transactions.filter((item) => !preserveHistory && item.kind !== "transfer" && item.accountId === id).map((item) => item.id));
+    snapshot.expenseCollections = snapshot.expenseCollections.filter((item) => !removedTransactionIds.has(item.transactionId) && (preserveHistory || item.receivingAccountId !== id));
     snapshot.transactions = snapshot.transactions.filter((item) => !removedTransactionIds.has(item.id));
-    snapshot.valuations = snapshot.valuations.filter((item) => item.accountId !== id);
+    snapshot.valuations = snapshot.valuations.filter((item) => preserveHistory || item.accountId !== id);
     snapshot.tngCheckpoints = snapshot.tngCheckpoints.filter((item) => !cardIds.has(item.cardId));
     snapshot.tngCards = snapshot.tngCards.filter((item) => item.accountId !== id);
     account.deletedAt = new Date().toISOString(); account.updatedAt = account.deletedAt;
@@ -286,14 +294,15 @@ abstract class SnapshotStore implements DataStore {
     snapshot.transactions.push(transaction);
     snapshot.expenseCollections.push(...collections.map((row) => { const receiving = snapshot.accounts.find((item) => item.id === row.receivingAccountId); const receivedCurrencyCode = row.collected ? row.receivedCurrencyCode || currencyCode : null; const receivedAmount = row.collected ? row.receivedAmount ?? row.amount : null; return { id: newId("col"), transactionId: transaction.id, personName: row.personName.trim(), amount: row.amount, receivedAmount, receivedCurrencyCode, receivedMyrAmount: receivedAmount === null ? null : toMyr(receivedAmount, accountCurrency(receiving!, receivedCurrencyCode!)?.currentRate ?? null), collected: row.collected, receivingAccountId: row.collected ? row.receivingAccountId : null, collectedDate: row.collected ? row.collectedDate : null, createdAt: now, updatedAt: now }; }));
     snapshot.settings.lastAccountId = input.accountId;
-    await this.commit(snapshot); return transaction;
+    validateInvestmentHistory(snapshot, [input.accountId, input.destinationAccountId]); await this.commit(snapshot); return transaction;
   }
 
   async updateTransaction(id: string, input: TransactionInput) {
     const snapshot = await this.loadSnapshot();
     const index = snapshot.transactions.findIndex((item) => item.id === id);
     if (index < 0) throw new Error("Transaction not found.");
-    if (snapshot.transactions[index].systemManaged) throw new Error("Family usage is managed from TNG balance checkpoints.");
+    const original = snapshot.transactions[index];
+    if (original.systemManaged) throw new Error("Family usage is managed from TNG balance checkpoints.");
     const accountIds = new Set(snapshot.accounts.map((item) => item.id)); const rows = input.collections || [];
     validateTransaction(input, accountIds); validateExpenseCollections(input, rows, snapshot); this.requireCategory(snapshot, input);
     this.requireAccountTransactionRules(snapshot, input, snapshot.transactions[index]); this.requireSameCurrencyTransfer(snapshot, input);
@@ -322,7 +331,7 @@ abstract class SnapshotStore implements DataStore {
     snapshot.transactions[index] = transaction;
     snapshot.expenseCollections = [...snapshot.expenseCollections.filter((item) => item.transactionId !== id), ...rows.map((row) => { const existing = existingRows.find((item) => item.id === row.id); const receiving = snapshot.accounts.find((item) => item.id === row.receivingAccountId); const receivedCurrencyCode = row.collected ? row.receivedCurrencyCode || currencyCode : null; const receivedAmount = row.collected ? row.receivedAmount ?? row.amount : null; return { id: existing?.id || newId("col"), transactionId: id, personName: row.personName.trim(), amount: row.amount, receivedAmount, receivedCurrencyCode, receivedMyrAmount: receivedAmount === null ? null : toMyr(receivedAmount, accountCurrency(receiving!, receivedCurrencyCode!)?.currentRate ?? null), collected: row.collected, receivingAccountId: row.collected ? row.receivingAccountId : null, collectedDate: row.collected ? row.collectedDate : null, createdAt: existing?.createdAt || now, updatedAt: existing?.collected && row.collected && existing.collectedDate === row.collectedDate && existing.receivingAccountId === row.receivingAccountId ? existing.updatedAt : now }; })];
     snapshot.settings.lastAccountId = input.accountId;
-    await this.commit(snapshot); return transaction;
+    validateInvestmentHistory(snapshot, [original.accountId, original.destinationAccountId, input.accountId, input.destinationAccountId]); await this.commit(snapshot); return transaction;
   }
 
   async deleteTransaction(id: string) {
@@ -332,7 +341,7 @@ abstract class SnapshotStore implements DataStore {
     if (item.systemManaged) throw new Error("Family usage is managed from TNG balance checkpoints.");
     snapshot.transactions = snapshot.transactions.filter((transaction) => transaction.id !== id);
     snapshot.expenseCollections = snapshot.expenseCollections.filter((row) => row.transactionId !== id);
-    await this.commit(snapshot);
+    validateInvestmentHistory(snapshot, [item.accountId, item.destinationAccountId]); await this.commit(snapshot);
   }
 
   async createValuation(input: ValuationInput) {
@@ -341,16 +350,16 @@ abstract class SnapshotStore implements DataStore {
     if (snapshot.accounts.find((item) => item.id === input.accountId)?.type !== "investment") {
       throw new Error("Valuation updates are available only for investments.");
     }
-    const valuation: Valuation = { ...input, note: input.note?.trim() || null, id: newId("val"), createdAt: new Date().toISOString() };
-    snapshot.valuations.push(valuation); await this.commit(snapshot); return valuation;
+    const valuation: Valuation = { ...input, note: input.note?.trim() || null, id: newId("val"), createdAt: nextRecordedAt(snapshot) };
+    snapshot.valuations.push(valuation); validateInvestmentHistory(snapshot, [input.accountId]); await this.commit(snapshot); return valuation;
   }
 
   async deleteValuation(id: string) {
     const snapshot = await this.loadSnapshot();
-    const before = snapshot.valuations.length;
+    const valuation = snapshot.valuations.find((item) => item.id === id);
+    if (!valuation) throw new Error("Valuation not found.");
     snapshot.valuations = snapshot.valuations.filter((item) => item.id !== id);
-    if (snapshot.valuations.length === before) throw new Error("Valuation not found.");
-    await this.commit(snapshot);
+    validateInvestmentHistory(snapshot, [valuation.accountId]); await this.commit(snapshot);
   }
 
   async configureTng(input: TngSetupInput) {
@@ -419,7 +428,8 @@ abstract class SnapshotStore implements DataStore {
     catch (error) { await this.saveSnapshot(previous); throw error; }
   }
 
-  async restoreBackupFile(content: string, password: string | null = null) {
+  async restoreBackupFile(content: string, password: string | null = null, currentPassword = "") {
+    await authorizeSensitiveAction(currentPassword);
     const previous = await this.loadSnapshot();
     const protectedBackup = backupRequiresPassword(content);
     const backup = protectedBackup ? await decryptBackup(content, password || "") : parseBackup(content);
@@ -445,26 +455,22 @@ export class BrowserStore extends SnapshotStore {
     addMissingCategories(this.snapshot); this.persist();
   }
   protected async loadSnapshot() { await requireUnlocked(); return clone(this.snapshot); }
-  protected async saveSnapshot(snapshot: Snapshot) { await requireUnlocked(); this.snapshot = clone(snapshot); this.persist(); }
-  private persist() {
-    const backup: QianBackup = { format: "qian-backup", version: 9, exportedAt: new Date().toISOString(), data: this.snapshot };
+  protected async saveSnapshot(snapshot: Snapshot) { await requireUnlocked(); this.persist(clone(snapshot)); }
+  private persist(snapshot = this.snapshot) {
+    const backup: QianBackup = { format: "qian-backup", version: 9, exportedAt: new Date().toISOString(), data: snapshot };
     localStorage.setItem(this.key, JSON.stringify(backup));
+    this.snapshot = snapshot;
     localStorage.removeItem(this.legacyKey);
   }
 }
 
-type SqlDatabase = {
-  execute(query: string, bindValues?: unknown[]): Promise<unknown>;
-  select<T>(query: string, bindValues?: unknown[]): Promise<T>;
-};
-
 class SqliteStore extends SnapshotStore {
-  private db: SqlDatabase | null = null;
-  private get database() { if (!this.db) throw new Error("Database is not ready."); return this.db; }
+  private readonly database = {
+    execute: (query: string, values: unknown[] = []) => invoke<void>("database_execute", { query, values }),
+    select: <T>(query: string, values: unknown[] = []) => invoke<T>("database_select", { query, values }),
+  };
 
   async initialize() {
-    const [{ default: Database }, url] = await Promise.all([import("@tauri-apps/plugin-sql"), invoke<string>("database_url")]);
-    this.db = await Database.load(url);
     await this.database.execute("PRAGMA foreign_keys = ON");
     await this.database.execute(`CREATE TABLE IF NOT EXISTS currencies (
       code TEXT PRIMARY KEY COLLATE NOCASE, name TEXT NOT NULL, symbol TEXT, built_in INTEGER NOT NULL DEFAULT 0,
@@ -576,6 +582,8 @@ class SqliteStore extends SnapshotStore {
     await this.installRestoreTrigger();
     const snapshot = await this.loadSnapshot();
     if (addMissingCategories(snapshot)) await this.saveSnapshot(snapshot);
+    validateBackup({ format: "qian-backup", version: 9, exportedAt: new Date().toISOString(), data: snapshot }, { allowLegacyCollections: true });
+    await invoke("finish_data_migration");
   }
 
   private async installRestoreTrigger() {
@@ -639,12 +647,42 @@ class SqliteStore extends SnapshotStore {
     const backup: QianBackup = { format: "qian-backup", version: 9, exportedAt: new Date().toISOString(), data: snapshot };
     await this.database.execute("INSERT INTO restore_requests(payload) VALUES (?)", [JSON.stringify(backup)]);
   }
+
+  private async replaceSnapshot(snapshot: Snapshot, password: string | null, currentPassword: string) {
+    addMissingCategories(snapshot);
+    const backup = validateBackup({ format: "qian-backup", version: 9, exportedAt: new Date().toISOString(), data: reconcileTng(snapshot) }, { allowLegacyCollections: true });
+    await invoke("database_replace", { payload: JSON.stringify(backup), password, currentPassword });
+  }
+
+  override async reset(password: string) {
+    await authorizeSensitiveAction(password);
+    await this.replaceSnapshot(initialSnapshot(), null, password);
+    await initializeAppLock();
+  }
+
+  override async restoreBackupFile(content: string, password: string | null = null, currentPassword = "") {
+    const protectedBackup = backupRequiresPassword(content);
+    const backup = protectedBackup ? await decryptBackup(content, password || "") : parseBackup(content);
+    await this.replaceSnapshot(clone(backup.data), protectedBackup ? password : null, currentPassword);
+  }
 }
 
 let storePromise: Promise<DataStore> | null = null;
 export function getStore(): Promise<DataStore> {
   if (!storePromise) storePromise = (async () => {
-    const store: DataStore = isTauri() ? new SqliteStore() : new BrowserStore(); await store.initialize(); return store;
+    const store: DataStore = isTauri() ? new SqliteStore() : new BrowserStore();
+    await store.initialize();
+    // Each read-modify-save operation finishes before the next one reads data.
+    let pending = Promise.resolve();
+    return new Proxy(store, { get(target, key) {
+      const method = Reflect.get(target, key);
+      if (typeof method !== "function") return method;
+      return (...args: unknown[]) => {
+        const result = pending.then(() => Reflect.apply(method, target, args));
+        pending = result.then(() => undefined, () => undefined);
+        return result;
+      };
+    } });
   })();
   return storePromise;
 }

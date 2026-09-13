@@ -5,7 +5,7 @@ Qian is a private, offline personal-finance desktop app for Windows. It tracks l
 ## What is included
 
 - Dashboard with total assets, spendable cash, investment cost and current value, monthly cash flow, category spending, and recent activity
-- Local password setup and launch-time unlock using a salted Argon2 password hash
+- Optional app password, with Windows-protected encrypted local storage and Argon2 password-derived protection
 - User-created financial accounts with opening balances and complete activity histories
 - Dedicated Income, Expenses, and Transactions histories with combined filters and separate totals
 - Expense, income, and atomic transfer entry with edit/delete support
@@ -13,15 +13,23 @@ Qian is a private, offline personal-finance desktop app for Windows. It tracks l
 - Multiple shared TNG cards with independent reported-balance checkpoints, reload transfers, personal expenses, and inferred family usage
 - Searchable expense and income categories with inline creation plus dashboard-based rename, archive, restore, and removal
 - Accessible account color presets used on account cards and account indicators
-- Absolute valuation updates for investments, kept out of income and expenses
+- Absolute investment valuations, with realized gains/losses derived from investment activity
 - Fixed MYR reporting with native-currency accounts, manually entered rates, and integer-sen historical conversion snapshots
 - Built-in MYR, SGD, USD, CNY, EUR, and GBP definitions plus archivable custom currencies
 - Complete, versioned JSON backup export and validated, transactional restore, including expense collections
 - Locally bundled Manrope font, Lucide icons, and application icons
 
-The desktop database is created at `data/qian.db`. The path is intentionally anchored to this repository at compile time, so no live financial data is written to an app-data or cloud folder. `data/` is ignored by Git.
+The installed desktop app stores `qian.vault` under `%LOCALAPPDATA%\com.qian.desktop`. SQLite operates in memory; only an encrypted database image is written to disk. Development uses the separate `development` subfolder, so testing cannot overwrite installed-app data.
 
-App password protection is optional and recommended. Without a password, every launch offers setup or Continue without password. With a password, every launch requires sign-in; skipping cannot bypass it. Settings supports adding, changing, or removing protection, with the current password required for changes or removal. Configuration lives at `data/auth.json` as a salted Argon2 hash, never a plaintext password. The app-access lock is not database encryption.
+App password protection is optional and recommended. Local data is encrypted using Windows DPAPI for the current Windows user. With an app password, an Argon2-derived secret is also required to decrypt it; the secret is held only during the unlocked session. Removing the app password keeps Windows protection. Data and protection changes are saved atomically, and a second app instance cannot open the same data folder.
+
+## Local data security and migration
+
+The vault is tied to your Windows account. Use exported JSON backups to move data to another computer or recover after reinstalling Windows; copying the vault alone is not a portable backup. Password-protected exports still use AES-256-GCM and their export-time password, independently of Windows protection.
+
+On the first Tauri development launch, Qian imports an existing repository `data/qian.db` (or the earlier filename) into the encrypted development vault. Close older Qian processes first. After schema validation and verification of the encrypted saved copy, it removes the original plaintext database and legacy password configuration. An interrupted migration can resume; if the original changes, both copies are retained and Qian reports the conflict. Before switching to the installed app, export a backup from development and restore it in the installed app.
+
+Encryption protects saved files, not an unlocked computer from malware or an administrator reading app memory. Windows disk encryption adds protection for paging files and remnants of older plaintext data. Keep regular password-protected backups; there is no recovery password or backdoor.
 
 ## Prerequisites (Windows)
 
@@ -42,7 +50,7 @@ npm install
 npm run tauri dev
 ```
 
-`npm run dev` opens a browser-only preview. It uses browser local storage strictly as a preview fallback; packaged and Tauri development builds always use SQLite.
+`npm run dev` opens a browser-only preview. Preview data is stored unencrypted in that browser's local storage; use the desktop app for encrypted local storage. Packaged and Tauri development builds use the encrypted SQLite vault.
 
 ## Verify and build
 
@@ -52,11 +60,16 @@ npm run build
 npm run tauri build
 ```
 
-- `npm test` runs deterministic calculation, validation, backup, and create → expense → reopen persistence checks.
+- `npm test` runs the source verification suites in isolated processes, including investment calculations, validation, authentication, backup/restore, collections, currencies, TNG, and save-failure/concurrency handling. It does not generate a test bundle or build the app.
+- `npm run typecheck` checks TypeScript without building the app.
+- `cargo test --lib` from `src-tauri/` tests native encryption, tampering, failed writes, locking, and migration on temporary databases.
+- `npm run test:native` compiles a test-only bridge and exercises the real TypeScript store against native encrypted storage. Windows tests require the current user's profile for DPAPI; they do not touch real app data or produce an installer.
 - `npm run build` type-checks and creates the offline frontend bundle.
 - `npm run tauri build` creates the Windows NSIS installer under `src-tauri/target/release/bundle/nsis/`.
 
-For source-only development verification, run `npm test`, `npm run build`, and `cargo check` from `src-tauri/`; packaging is not required.
+For development verification without a build, run `npm test` and `npm run typecheck` in the project root, and `cargo check` from `src-tauri/`.
+
+The `*.verify.ts` files are regression tests, not runtime app code. Category names in test fixtures are sample data; the current new-account defaults are defined in `src/data/types.ts`. `.verify/` holds optional local UI diagnostics; generated output in `dist/` and TypeScript caches can be removed and recreated.
 
 ## Backup and restore
 
@@ -73,22 +86,22 @@ Keep backup files somewhere separate from this repository if they need to surviv
 
 - `src/data/` — money rules, validation, backup format, and data-store implementations
 - `src/components/` — reusable shadcn-style primitives, forms, and views
-- `src-tauri/` — Tauri shell, official SQL/dialog plugins, and repository-local database path
+- `src-tauri/` — Tauri shell, native dialog plugin, and encrypted SQLite storage
 
 Stable UUID-based record IDs and the `DataStore` boundary keep persistence independent from React components, leaving room for future migration without introducing an online sync system now.
 
 ## TNG Card workflow
 
-Open **TNG Card**, enter a card name, and record the actual balance and time you checked it. Qian creates a liquid-cash ledger for the card automatically, shows it under Liquid cash for normal management, and includes its balance once in dashboard totals. Use **Add card** to track more cards; each card reconciles independently.
+Open **TNG Card**, enter a card name, and record the actual balance and date you checked it. Qian creates a liquid-cash ledger for the card automatically, shows it under Liquid cash for normal management, and includes its balance once in dashboard totals. Use **Add card** to track more cards; each card reconciles independently.
 
 - **Reload card** records an atomic transfer from an e-wallet into the card's own ledger. It changes both balances and does not count as spending.
-- **Add my expense** records a normal categorized card expense at its effective usage time.
+- **Add my expense** records a normal categorized card expense on its selected date.
 - **Update balance** adds the next checkpoint. Qian compares the prior reported balance plus recorded inflows, less recorded outflows, with the new balance. A positive difference becomes one system-managed **Family usage** expense for that interval.
 
 No family use is inferred before the baseline or after the latest checkpoint. If a correction makes an interval impossible, or an old date-only transaction could sit on either side of a same-day checkpoint, the interval is shown as unresolved and no generated expense is presented for it.
 
-Ordinary liquid-cash transactions use a date only. TNG reloads and personal card expenses also ask for the movement time because that determines which reported-balance interval they belong to.
+Transactions and checkpoints use dates. Saved order determines the sequence of entries on the same day.
 
 ## Investment workflow
 
-Investment accounts combine the opening amount you already put in with later **Invest** and **Withdraw** transfers. These movements transfer money to or from liquid cash and do not count as income or spending. Use **Update value** for the latest market value; the dashboard shows money invested, current value, and unrealized gain or loss. Existing Other asset accounts are migrated into Investments without deleting their history.
+Investment accounts combine their opening investment with later **Invest** and **Withdraw** movements. Withdrawals realize available gains as income first; the remainder is a principal transfer. When account value reaches zero, any remaining unrealized loss becomes an expense while money invested retains the realized-loss amount. Reports derive these entries from the original movement, so cash balances are affected only once. Use **Update value** for the latest market value. Investment summaries calculate gains/losses in account currency, then convert them at the current rate for MYR display. Existing Other asset accounts are migrated without deleting their history.

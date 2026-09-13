@@ -6,17 +6,25 @@ import { authorizeSensitiveAction, changePassword, continueWithoutPassword, hasA
 import { backupRequiresPassword, clearPendingRestore, decryptBackup, parseBackup, serializeBackup, readPendingRestore, stageBackupRestore } from "./data/backup";
 import { getStore, readBackupFile, writeBackupFile } from "./data/store";
 import type { Account, AccountInput, AccountType, Category, CategoryKind, CurrencyDefinition, DataStore, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput, TransactionKind, Valuation, ValuationInput } from "./data/types";
+import { investmentSource } from "./data/calculations";
 import { defaultCurrencies } from "./data/currency";
 import { currentMonth, errorMessage, todayIso } from "./lib/utils";
 import { AccountDialog, TngCheckpointDialog, TngSetupDialog, TransactionDialog, ValuationDialog } from "./components/forms";
 import { AccountDetailView, AccountsView, BackupView, DashboardView, TngCardView, TransactionDetailDialog, TransactionsView } from "./components/views";
-import { Button, Dialog, Field, Input, PasswordInput, Spinner } from "./components/ui";
+import { Button, Dialog, Field, PasswordInput, Spinner } from "./components/ui";
 import { BrandMark, CoinIcon, ProsperityWatermark, YuanbaoIcon } from "./components/prosperity";
 
 type View = { name: "dashboard" } | { name: "accounts"; filter?: AccountType } | { name: "account"; id: string } | { name: "income" | "expenses" | "transactions"; month?: string; category?: string; accountId?: string } | { name: "tng" } | { name: "backup" };
 type Toast = { id: number; message: string; type: "success" | "error" };
 
 const emptySnapshot: Snapshot = { currencies: defaultCurrencies(), accounts: [], transactions: [], expenseCollections: [], valuations: [], categories: [], tngCards: [], tngCheckpoints: [], settings: { currency: "MYR", lastAccountId: null } };
+
+function accountStructureLocked(snapshot: Snapshot, account: Account | null): boolean {
+  return !!account && (account.openingBalance !== 0
+    || snapshot.transactions.some((item) => item.accountId === account.id || item.destinationAccountId === account.id)
+    || snapshot.valuations.some((item) => item.accountId === account.id)
+    || snapshot.expenseCollections.some((item) => item.receivingAccountId === account.id));
+}
 
 function WindowTitleBar({ access = false }: { access?: boolean }) {
   const runningInTauri = isTauri();
@@ -64,7 +72,7 @@ export default function App() {
   const [valuationAccount, setValuationAccount] = useState<Account | null>(null);
   const [valuationToDelete, setValuationToDelete] = useState<Valuation | null>(null);
   const [pendingBackup, setPendingBackup] = useState<QianBackup | null>(null);
-  const [passwordTask, setPasswordTask] = useState<"export" | "restore" | "reset" | "remove" | null>(null);
+  const [passwordTask, setPasswordTask] = useState<"export" | "restore" | "replace" | "reset" | "remove" | null>(null);
   const [restoreContent, setRestoreContent] = useState<string | null>(null);
   const restorePassword = useRef<string | null>(null);
   const [restoreWorking, setRestoreWorking] = useState(false);
@@ -142,7 +150,7 @@ export default function App() {
     const accountId = accountDialog.account.id;
     await store.deleteAccount(accountId);
     if (view.name === "account" && view.id === accountId) setView({ name: "accounts" });
-    await refresh(); notify("Account removed. Transfers were preserved; its income and expenses were deleted.");
+    await refresh(); notify(accountDialog.account.type === "investment" ? "Investment removed. Withdrawn cash and gain/loss history were preserved." : "Account removed. Transfers were preserved; its income and expenses were deleted.");
   }
   async function archiveCurrency(code: string, archived: boolean) { if (!store) return; await store.setCurrencyArchived(code, archived); await refresh(); notify(archived ? "Currency archived." : "Currency restored."); }
   async function editCurrency(code: string, input: Pick<CurrencyDefinition, "code" | "name" | "symbol">) {
@@ -174,7 +182,8 @@ export default function App() {
   }
   async function deleteValuation() {
     if (!store || !valuationToDelete) return;
-    await store.deleteValuation(valuationToDelete.id); setValuationToDelete(null); await refresh(); notify("Valuation update deleted.");
+    try { await store.deleteValuation(valuationToDelete.id); setValuationToDelete(null); await refresh(); notify("Valuation update deleted."); }
+    catch (error) { notify(errorMessage(error, "Could not delete this valuation."), "error"); }
   }
   async function configureTng(input: TngSetupInput) {
     if (!store) return; await store.configureTng(input);
@@ -244,10 +253,12 @@ export default function App() {
       const backup = await decryptBackup(restoreContent, password);
       restorePassword.current = password;
       setPendingBackup(backup); setRestoreError("");
+    } else if (passwordTask === "replace") {
+      await restoreBackup(password);
     } else if (passwordTask === "remove") {
       await removeAppPassword(password);
       await continueWithoutPassword();
-      setPasswordConfigured(false); notify("App password removed.");
+      setPasswordConfigured(false); notify("Password removed.");
     } else if (passwordTask === "reset") {
       await clearPendingRestore();
       await store.reset(password);
@@ -255,17 +266,21 @@ export default function App() {
     }
     setPasswordTask(null);
   }
-  async function restoreBackup() {
+  async function restoreBackup(currentPassword?: string) {
     if (!store || !pendingBackup || !restoreContent || restoreWorking) return;
+    if (passwordConfigured && currentPassword === undefined) { setRestoreError(""); setPasswordTask("replace"); return; }
     setRestoreWorking(true); setRestoreError("");
     try {
       await clearPendingRestore();
-      await store.restoreBackupFile(restoreContent, restorePassword.current);
+      await store.restoreBackupFile(restoreContent, restorePassword.current, currentPassword);
       restorePassword.current = null;
       setPendingBackup(null); setRestoreContent(null); setSnapshot(emptySnapshot);
       const configured = await initializeAppLock();
       setPasswordConfigured(configured); setAccess(configured ? "locked" : "setup"); window.location.reload();
-    } catch (error) { setRestoreError(errorMessage(error, "Restore failed.")); }
+    } catch (error) {
+      if (currentPassword !== undefined) throw error;
+      setRestoreError(errorMessage(error, "Restore failed."));
+    }
     finally { setRestoreWorking(false); }
   }
   if (access !== "unlocked" && status !== "error") return <><WindowTitleBar access /><AccessGate mode={access} onReady={accessGranted} /></>;
@@ -273,6 +288,7 @@ export default function App() {
   if (status === "error") return <><WindowTitleBar /><div className="app-state error-state"><BrandMark large /><h1>Qian couldn’t open</h1><p>{fatalError}</p><Button onClick={() => window.location.reload()}>Try again</Button></div></>;
 
   const detailAccount = view.name === "account" ? snapshot.accounts.find((item) => item.id === view.id) : null;
+  const accountLocked = accountStructureLocked(snapshot, accountDialog.account);
   const openAddTransaction = (accountId?: string, kind?: TransactionKind, destinationId?: string) => {
     const mode = accountId && snapshot.accounts.find((item) => item.id === accountId)?.type === "investment" ? "investment" : "standard";
     const tngCard = !!accountId && snapshot.tngCards.some((card) => card.accountId === accountId);
@@ -280,6 +296,13 @@ export default function App() {
   };
   const openAccountDialog = (defaultType: AccountType = "liquid") => setAccountDialog({ open: true, account: null, defaultType });
   const editTransaction = (transaction: FinanceTransaction) => {
+    const origin = investmentSource(transaction);
+    if (origin?.kind === "valuation") { setView({ name: "account", id: origin.accountId }); return; }
+    if (origin) {
+      const original = snapshot.transactions.find((item) => item.id === origin.id);
+      if (!original) { notify("This investment movement no longer exists.", "error"); return; }
+      transaction = original;
+    }
     if (transaction.systemManaged) { notify("Family usage is managed from its TNG balance checkpoint.", "error"); return; }
     const source = snapshot.accounts.find((item) => item.id === transaction.accountId);
     const destination = snapshot.accounts.find((item) => item.id === transaction.destinationAccountId);
@@ -351,13 +374,13 @@ export default function App() {
         {view.name === "accounts" && <AccountsView snapshot={snapshot} filter={view.filter} onFilter={(filter) => setView({ name: "accounts", filter })} onOpenAccount={(id) => setView({ name: "account", id })} onOpenTngCard={(cardId) => { setSelectedTngCardId(cardId); setView({ name: "tng" }); }} onEditAccount={(account) => setAccountDialog({ open: true, account, defaultType: account.type })} onAddAccount={(type) => openAccountDialog(type || "liquid")} onArchiveCurrency={archiveCurrency} onDeleteCurrency={deleteCurrency} onEditCurrency={editCurrency} />}
         {view.name === "account" && detailAccount && <AccountDetailView snapshot={snapshot} account={detailAccount} onBack={() => setView({ name: "accounts" })} onEdit={() => setAccountDialog({ open: true, account: detailAccount, defaultType: detailAccount.type })} onUpdateValue={() => setValuationAccount(detailAccount)} onAddTransaction={() => openAddTransaction(detailAccount.id)} onEditTransaction={setSelectedTransaction} onDeleteValuation={setValuationToDelete} />}
         {(view.name === "income" || view.name === "expenses" || view.name === "transactions") && <TransactionsView snapshot={snapshot} mode={view.name === "income" ? "income" : view.name === "expenses" ? "expense" : "all"} initialMonth={view.month} initialCategory={view.category} initialAccountId={view.accountId} onOpenTransaction={setSelectedTransaction} onAddTransaction={() => openAddTransaction(undefined, view.name === "income" ? "income" : view.name === "expenses" ? "expense" : undefined)} />}
-        {view.name === "tng" && <TngCardView snapshot={snapshot} selectedCardId={selectedTngCardId} onSelectCard={setSelectedTngCardId} month={month} onMonthChange={setMonth} onSetup={() => setTngSetupOpen(true)} onUpdateBalance={() => setTngCheckpoint({ open: true, checkpoint: null })} onReload={() => { const card = snapshot.tngCards.find((item) => item.id === selectedTngCardId) || snapshot.tngCards[0]; const accountId = card?.accountId; setTransactionDialog({ open: true, transaction: null, destinationId: accountId, kind: "transfer", fixedKind: "transfer", fixedDestinationId: accountId, mode: "standard", tngCard: true }); }} onAddExpense={() => { const card = snapshot.tngCards.find((item) => item.id === selectedTngCardId) || snapshot.tngCards[0]; const accountId = card?.accountId; setTransactionDialog({ open: true, transaction: null, accountId, kind: "expense", fixedKind: "expense", fixedAccountId: accountId, mode: "standard", tngCard: true }); }} onEditTransaction={editTransaction} onOpenTransaction={setSelectedTransaction} onEditCheckpoint={(checkpoint) => { setSelectedTngCardId(checkpoint.cardId); setTngCheckpoint({ open: true, checkpoint }); }} onDeleteCheckpoint={setCheckpointToDelete} onAllActivities={(accountId) => setView({ name: "transactions", accountId })} onDeleteCard={async (accountId) => { if (!store) throw new Error("Data store is not ready."); await store.deleteAccount(accountId); await refresh(); setSelectedTngCardId(null); notify("TNG card removed. Linked transfers were preserved."); }} />}
-        {view.name === "backup" && <BackupView exportWorking={exportWorking} restoreProtected={restorePassword.current !== null} passwordConfigured={passwordConfigured} onRemovePassword={() => setPasswordTask("remove")} snapshot={snapshot} pendingBackup={pendingBackup} onExport={openExport} onChooseRestore={chooseRestore} onConfirmRestore={restoreBackup} onCancelRestore={() => void cancelRestore().catch((error) => setRestoreError(errorMessage(error, "Could not cancel restore.")))} onChangePassword={() => setChangePasswordOpen(true)} onReset={() => setPasswordTask("reset")} restoreWorking={restoreWorking} restoreError={restoreError} />}
+        {view.name === "tng" && <TngCardView snapshot={snapshot} selectedCardId={selectedTngCardId} onSelectCard={setSelectedTngCardId} month={month} onMonthChange={setMonth} onSetup={() => setTngSetupOpen(true)} onUpdateBalance={() => setTngCheckpoint({ open: true, checkpoint: null })} onReload={() => { const card = snapshot.tngCards.find((item) => item.id === selectedTngCardId) || snapshot.tngCards[0]; const accountId = card?.accountId; setTransactionDialog({ open: true, transaction: null, destinationId: accountId, kind: "transfer", fixedKind: "transfer", fixedDestinationId: accountId, mode: "standard", tngCard: true }); }} onAddExpense={() => { const card = snapshot.tngCards.find((item) => item.id === selectedTngCardId) || snapshot.tngCards[0]; const accountId = card?.accountId; setTransactionDialog({ open: true, transaction: null, accountId, kind: "expense", fixedKind: "expense", fixedAccountId: accountId, mode: "standard", tngCard: true }); }} onOpenTransaction={setSelectedTransaction} onEditCheckpoint={(checkpoint) => { setSelectedTngCardId(checkpoint.cardId); setTngCheckpoint({ open: true, checkpoint }); }} onDeleteCheckpoint={setCheckpointToDelete} onAllActivities={(accountId) => setView({ name: "transactions", accountId })} onDeleteCard={async (accountId) => { if (!store) throw new Error("Data store is not ready."); await store.deleteAccount(accountId); await refresh(); setSelectedTngCardId(null); notify("TNG card removed. Linked transfers were preserved."); }} />}
+        {view.name === "backup" && <BackupView exportWorking={exportWorking} restoreProtected={restorePassword.current !== null} passwordConfigured={passwordConfigured} onRemovePassword={() => setPasswordTask("remove")} snapshot={snapshot} pendingBackup={passwordTask ? null : pendingBackup} onExport={openExport} onChooseRestore={chooseRestore} onConfirmRestore={() => void restoreBackup()} onCancelRestore={() => void cancelRestore().catch((error) => setRestoreError(errorMessage(error, "Could not cancel restore.")))} onChangePassword={() => setChangePasswordOpen(true)} onReset={() => setPasswordTask("reset")} restoreWorking={restoreWorking} restoreError={restoreError} />}
       </main>
 
       <nav className="mobile-nav" aria-label="Mobile navigation"><button className={view.name === "dashboard" ? "active" : ""} onClick={() => setView({ name: "dashboard" })}><LayoutDashboard size={19} /><span>Overview</span></button><button className={view.name === "accounts" || view.name === "account" ? "active" : ""} onClick={() => setView({ name: "accounts" })}><Landmark size={19} /><span>Accounts</span></button><button className={["income", "expenses", "transactions"].includes(view.name) ? "active" : ""} onClick={() => setView({ name: "transactions" })}><List size={19} /><span>Transactions</span></button><button className={view.name === "tng" ? "active" : ""} onClick={() => setView({ name: "tng" })}><CreditCard size={19} /><span>TNG</span></button><button className={view.name === "backup" ? "active" : ""} onClick={() => setView({ name: "backup" })}><Settings2 size={19} /><span>Settings</span></button></nav>
       <PasswordTaskDialog passwordConfigured={passwordConfigured} task={passwordTask} onExport={openExport} onSubmit={submitPasswordTask} onCancel={async () => { if (passwordTask === "restore") await cancelRestore(); else setPasswordTask(null); }} />
-      <AccountDialog open={accountDialog.open} onOpenChange={(open) => setAccountDialog((value) => ({ ...value, open }))} currencies={snapshot.currencies} account={accountDialog.account} defaultType={accountDialog.defaultType} currencyLocked={!!accountDialog.account && (accountDialog.account.openingBalance !== 0 || snapshot.transactions.some((item) => item.accountId === accountDialog.account?.id || item.destinationAccountId === accountDialog.account?.id))} tngManaged={!!accountDialog.account && snapshot.tngCards.some((card) => card.accountId === accountDialog.account?.id)} onSubmit={saveAccount} onDelete={accountDialog.account ? deleteAccount : undefined} onCreateCurrency={createCurrency} />
+      <AccountDialog open={accountDialog.open} onOpenChange={(open) => setAccountDialog((value) => ({ ...value, open }))} currencies={snapshot.currencies} account={accountDialog.account} defaultType={accountDialog.defaultType} currencyLocked={accountLocked} typeLocked={accountLocked} tngManaged={!!accountDialog.account && snapshot.tngCards.some((card) => card.accountId === accountDialog.account?.id)} onSubmit={saveAccount} onDelete={accountDialog.account ? deleteAccount : undefined} onCreateCurrency={createCurrency} />
       <TransactionDialog open={transactionDialog.open} onOpenChange={(open) => setTransactionDialog((value) => ({ ...value, open }))} snapshot={snapshot} transaction={transactionDialog.transaction} initialKind={transactionDialog.kind} initialAccountId={transactionDialog.accountId} initialDestinationId={transactionDialog.destinationId} fixedKind={transactionDialog.fixedKind} fixedAccountId={transactionDialog.fixedAccountId} fixedDestinationId={transactionDialog.fixedDestinationId} mode={transactionDialog.mode} tngCard={transactionDialog.tngCard} onSubmit={saveTransaction} onDelete={transactionDialog.transaction ? deleteTransaction : undefined} onCreateCategory={createCategory} />
       <ValuationDialog open={!!valuationAccount} onOpenChange={(open) => !open && setValuationAccount(null)} account={valuationAccount} currency={valuationAccount?.currencyCode || snapshot.settings.currency} onSubmit={saveValuation} />
       <TngSetupDialog open={tngSetupOpen} onOpenChange={setTngSetupOpen} snapshot={snapshot} onSubmit={configureTng} />
@@ -450,7 +473,7 @@ function ChangePasswordDialog({ open, onOpenChange, onChanged, passwordConfigure
 
 function PasswordTaskDialog({ task, onSubmit, onCancel, onExport, passwordConfigured }: {
   passwordConfigured: boolean;
-  task: "export" | "restore" | "reset" | "remove" | null; onSubmit: (password: string) => Promise<void>; onCancel: () => Promise<void>; onExport: () => void;
+  task: "export" | "restore" | "replace" | "reset" | "remove" | null; onSubmit: (password: string) => Promise<void>; onCancel: () => Promise<void>; onExport: () => void;
 }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -459,17 +482,19 @@ function PasswordTaskDialog({ task, onSubmit, onCancel, onExport, passwordConfig
   const reset = task === "reset";
   const restore = task === "restore";
   const removing = task === "remove";
+  const replacing = task === "replace";
   const needsPassword = !reset || passwordConfigured;
   async function cancel() {
     if (working) return;
     try { await onCancel(); setPassword(""); } catch (reason) { setError(errorMessage(reason, "Could not cancel.")); }
   }
-  return <Dialog open={!!task} onOpenChange={(open) => { if (!open) void cancel(); }} title={removing ? "Remove app password?" : reset ? "Reset Qian?" : restore ? "Unlock backup" : "Protect your backup"}
+  return <Dialog open={!!task} onOpenChange={(open) => { if (!open) void cancel(); }} title={replacing ? "Replace current data?" : removing ? "Remove app password?" : reset ? "Reset Qian?" : restore ? "Unlock backup" : "Protect your backup"}
     description={removing ? "Enter your current password to remove app protection. Anyone using this device can then open Qian. Existing backups keep their passwords."
       : reset ? `${passwordConfigured ? "Enter your current password to clear" : "This will clear"} all financial data and reset Qian to its defaults. The app will restart. Exported backups are kept.`
+      : replacing ? "Enter your current app password to authorize replacing your current data with this backup."
       : restore ? "Enter the password used when this backup was exported. After you confirm the restore, Qian will restart and use this password for app sign-in."
       : "Enter your current app password. This backup will be encrypted with it; you will need this exact password to restore it later."}
-    error={error} footer={<>{reset && <Button className="mr-auto" disabled={working} onClick={onExport}>Export backup</Button>}<Button variant="secondary" disabled={working} onClick={() => void cancel()}>Cancel</Button><Button type="submit" form="backup-password-form" variant={reset || removing ? "danger" : "primary"} disabled={working}>{working ? "Please wait…" : reset ? "Clear all and restart" : removing ? "Remove password" : restore ? "Unlock backup" : "Export backup"}</Button></>}>
+    error={error} footer={<>{reset && <Button className="mr-auto" disabled={working} onClick={onExport}>Export backup</Button>}<Button variant="secondary" disabled={working} onClick={() => void cancel()}>Cancel</Button><Button type="submit" form="backup-password-form" variant={reset || removing || replacing ? "danger" : "primary"} disabled={working}>{working ? "Please wait…" : replacing ? "Replace and restore" : reset ? "Clear all and restart" : removing ? "Remove password" : restore ? "Unlock backup" : "Export backup"}</Button></>}>
     <form id="backup-password-form" className="form-stack" onSubmit={async (event) => {
       event.preventDefault(); if (working) return;
       setWorking(true); setError("");

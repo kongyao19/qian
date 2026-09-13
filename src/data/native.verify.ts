@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { invoke } from "@tauri-apps/api/core";
+import { getStore } from "./store";
+import { setupPassword, initializeAppLock, unlockApp, changePassword, hasAppPassword, continueWithoutPassword } from "./auth";
+import { serializeBackup } from "./backup";
+import { balancesByAccount, investmentSummary } from "./calculations";
+
+assert.equal(await initializeAppLock(), false);
+await setupPassword("native test password");
+const store = await getStore(); // Executes the real desktop schema/migrations and JSON restore trigger.
+const cash = await store.createAccount({ name: "Private cash", type: "liquid", color: "#166534", openingBalance: 100000 });
+const fund = await store.createAccount({ name: "Fund", type: "investment", color: "#166534", openingBalance: 0 });
+const input = { kind: "transfer" as const, amount: 20000, accountId: cash.id, destinationAccountId: fund.id, category: null, date: "2026-09-01", description: null, effectiveAt: null };
+await store.createTransaction(input);
+await store.createValuation({ accountId: fund.id, value: 25000, date: "2026-09-02", note: null });
+await store.createTransaction({ ...input, amount: 10000, accountId: fund.id, destinationAccountId: cash.id, date: "2026-09-03" });
+const original = await store.getSnapshot();
+assert.equal(investmentSummary(original, fund).actual, 5000);
+assert.equal(balancesByAccount(original)[cash.id], 90000);
+await invoke("test_reopen");
+await assert.rejects(() => store.getSnapshot(), /locked/);
+await assert.rejects(() => unlockApp("wrong"), { message: "Incorrect password." });
+await unlockApp("native test password");
+assert.deepEqual(await store.getSnapshot(), original);
+
+const protectedBackup = await serializeBackup(original, "backup password");
+await store.createAccount({ name: "Temporary", type: "liquid", color: "#166534", openingBalance: 1 });
+await assert.rejects(() => store.restoreBackupFile(protectedBackup, "wrong", "native test password"));
+await assert.rejects(() => store.restoreBackupFile(protectedBackup, "backup password"));
+await assert.rejects(() => store.restoreBackupFile(protectedBackup, "backup password", "wrong"), { message: "Incorrect password." });
+assert.equal((await store.getSnapshot()).accounts.length, 3);
+await store.restoreBackupFile(protectedBackup, "backup password", "native test password");
+await invoke("test_reopen");
+await assert.rejects(() => unlockApp("native test password"));
+await unlockApp("backup password");
+assert.deepEqual(await store.getSnapshot(), original);
+await changePassword("backup password", "changed password");
+await invoke("test_reopen");
+await assert.rejects(() => unlockApp("backup password"));
+await unlockApp("changed password");
+
+const plainBackup = await serializeBackup(original, null);
+await assert.rejects(() => store.restoreBackupFile(plainBackup));
+assert.deepEqual(await store.getSnapshot(), original);
+await store.restoreBackupFile(plainBackup, null, "changed password");
+await invoke("test_reopen");
+assert.equal(await hasAppPassword(), false);
+await continueWithoutPassword();
+assert.deepEqual(await store.getSnapshot(), original);
+await setupPassword("reset password");
+await assert.rejects(() => store.reset("wrong"));
+assert.deepEqual(await store.getSnapshot(), original);
+await store.reset("reset password");
+await invoke("test_reopen");
+assert.equal(await hasAppPassword(), false);
+await continueWithoutPassword();
+assert.equal((await store.getSnapshot()).accounts.length, 0);
+console.log("Native integration passed: real schema, encrypted persistence, investment withdrawals, reopening, password changes, backup restore, and reset.");
