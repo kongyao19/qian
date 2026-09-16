@@ -29,3 +29,6 @@ coverage/
 .vscode-test/
 .DS_Store
 Thumbs.db
+
+# Others
+notes.txt
