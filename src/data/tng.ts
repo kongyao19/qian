@@ -2,8 +2,12 @@ import { newId } from "../lib/utils";
 import type { FinanceTransaction, Snapshot, TngCheckpoint } from "./types";
 import { FAMILY_USAGE_CATEGORY } from "./types";
 
+export function familyUsageCategory(snapshot: Snapshot): string {
+  return snapshot.categories.find((item) => item.id === snapshot.settings.familyUsageCategoryId && item.kind === "expense")?.name ?? FAMILY_USAGE_CATEGORY;
+}
+
 export function isFamilyReload(transaction: FinanceTransaction): boolean {
-  return transaction.systemManaged && transaction.kind === "income" && transaction.category === FAMILY_USAGE_CATEGORY;
+  return transaction.systemManaged && transaction.kind === "income";
 }
 
 export function reportingKind(transaction: FinanceTransaction) {
@@ -115,7 +119,7 @@ export function reconcileTng(snapshot: Snapshot): Snapshot {
         destinationCurrencyCode: null,
         accountId,
         destinationAccountId: null,
-        category: FAMILY_USAGE_CATEGORY,
+        category: familyUsageCategory(snapshot),
         date: interval.checkpoint.effectiveAt.slice(0, 10),
         effectiveAt: null,
         description: kind === "income" ? "Family reload · offsets inferred family spending" : "Inferred family spending",

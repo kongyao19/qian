@@ -1,8 +1,8 @@
+import { familyUsageCategory } from "./tng";
 import {
   ACCOUNT_TYPES,
   ACCOUNT_COLORS,
   DEFAULT_EXPENSE_CATEGORIES,
-  FAMILY_USAGE_CATEGORY,
   TRANSACTION_KINDS,
   type AccountInput,
   type CurrencyDefinition,
@@ -286,7 +286,7 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
       const checkpoint = data.tngCheckpoints.find((item) => item.id === transaction.tngCheckpointId);
       const card = checkpoint ? data.tngCards.find((item) => item.id === checkpoint.cardId) : null;
       if (!card || transaction.accountId !== card.accountId || (transaction.kind !== "expense" && transaction.kind !== "income")
-          || transaction.category !== FAMILY_USAGE_CATEGORY || !transaction.tngCheckpointId
+          || transaction.category !== familyUsageCategory(data) || !transaction.tngCheckpointId
           || !checkpointIds.has(transaction.tngCheckpointId) || generatedCheckpoints.has(transaction.tngCheckpointId)
           || !transaction.intervalStart || !transaction.intervalEnd) {
         throw new Error("The backup has an invalid generated TNG expense.");
@@ -322,6 +322,9 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
   }
   if (!data.settings || data.settings.currency !== "MYR") {
     throw new Error("The backup has invalid currency settings.");
+  }
+  if (data.settings.familyUsageCategoryId !== undefined && !data.categories.some((item) => item.id === data.settings.familyUsageCategoryId && item.kind === "expense")) {
+    throw new Error("The backup has an invalid family usage category.");
   }
   if (data.settings.lastAccountId !== null && !accountIds.has(data.settings.lastAccountId)) {
     throw new Error("The backup refers to a missing last-used account.");

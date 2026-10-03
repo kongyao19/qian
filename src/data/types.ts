@@ -199,6 +199,7 @@ export interface TngCheckpoint {
 export interface Settings {
   currency: string;
   lastAccountId: string | null;
+  familyUsageCategoryId?: string;
 }
 
 export interface Snapshot {

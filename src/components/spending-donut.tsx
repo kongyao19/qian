@@ -19,6 +19,13 @@ const spendingPalette = [
   "#B87588", // dusty rose
   "#9583AC", // muted lavender
   "#54717F", // slate blue
+  "#8B653F", // walnut
+  "#B5B984", // pale olive
+  "#8F4F66", // mulberry
+  "#80B5AB", // sea glass
+  "#E0B77C", // sand
+  "#666B98", // muted indigo
+  "#A85D3A", // burnt sienna
 ];
 
 export function stableCategoryColor(key: string): string {

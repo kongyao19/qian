@@ -1,7 +1,7 @@
 import { verifyInvestments } from "./investments.verify";
 import { accountDialogType, defaultCashAccountId, selectableCategories, standardTransactionAccounts, transactionCategoryOnOpen } from "../components/forms";
 import { expenseCollectionSummary, filterTransactions, transactionTotals } from "../components/views";
-import { categoryPercentage, stableCategoryColor } from "../components/spending-donut";
+import { categoryPercentage, spendingChartColors, stableCategoryColor } from "../components/spending-donut";
 import { applyMoneyKey, parseMoneyPaste } from "../components/ui";
 import { parseMoney } from "../lib/utils";
 import { createBackup, parseBackup } from "./backup";
@@ -184,9 +184,15 @@ const unused = await store.createCategory({ name: "Temporary", kind: "income" })
 equal((await store.getSnapshot()).categories.some((item) => item.id === unused.id), false, "unused categories can be removed");
 const family = (await store.getSnapshot()).categories.find((item) => item.name === "Family usage")!;
 equal(family.hidden, false, "system-managed Family usage category remains unarchived");
-await rejects(() => store.setCategoryArchived(family.id, true), "TNG Card", "system-managed TNG category cannot be archived manually");
+await store.updateCategory(family.id, { name: "Shared spending", kind: "expense" });
+await store.setCategoryArchived(family.id, true);
+state = await store.getSnapshot();
+ok(state.transactions.filter((item) => item.systemManaged).every((item) => item.category === "Shared spending"), "renamed family category survives reconciliation");
+equal(state.categories.find((item) => item.id === family.id)?.hidden, true, "family category can be archived");
 const restarted = new BrowserStore(); await restarted.initialize();
 state = await restarted.getSnapshot();
+equal(state.categories.find((item) => item.id === family.id)?.name, "Shared spending", "family rename persists after restart");
+equal(state.categories.find((item) => item.id === family.id)?.hidden, true, "family archive persists after restart");
 ok(state.categories.some((item) => item.name === "Restaurants"), "renamed category persists after restart");
 ok(state.tngCards.length === 2 && state.tngCheckpoints.length === 4, "multiple TNG cards and checkpoints persist after restart");
 
@@ -196,7 +202,7 @@ const version2 = {
   format: "qian-backup", version: 2, exportedAt: createdAt,
   data: {
     accounts: [oldCardAccount],
-    transactions: state.transactions.filter((item) => item.accountId === secondCard.accountId),
+    transactions: state.transactions.filter((item) => item.accountId === secondCard.accountId).map((item) => item.systemManaged ? { ...item, category: "Family usage" } : item),
     valuations: [], categories: state.categories,
     tngCard: { accountId: secondCard.accountId, createdAt: secondCard.createdAt, updatedAt: secondCard.updatedAt },
     tngCheckpoints: state.tngCheckpoints.filter((item) => item.cardId === secondCard.id).map(({ cardId: _cardId, ...item }) => item),
@@ -247,9 +253,12 @@ await collectionStore.updateTransaction(sharedExpense.id, { kind: "expense", amo
 collectionState = await collectionStore.getSnapshot();
 equal(balancesByAccount(collectionState), { a: 40_00, b: 40_00 }, "collection can credit a different receiving account exactly once");
 equal(expenseCollectionSummary(sharedExpense, collectionState.expenseCollections).net, 40_00, "checking the remaining row updates displayed net expense");
-equal(monthTotals(collectionState, "2026-01").expenses, 60_00, "later collection does not rewrite the original month");
-equal(monthTotals(collectionState, "2026-02"), { income: 0, expenses: -20_00, reimbursements: 20_00, net: 20_00, spendingByCategory: [{ category: "Food", amount: -20_00 }] }, "later-month collection improves cash flow without inflating income");
+equal(monthTotals(collectionState, "2026-01").expenses, 40_00, "later collection reduces the original expense month");
+equal(monthTotals(collectionState, "2026-02"), { income: 0, expenses: 0, reimbursements: 0, net: 0, spendingByCategory: [] }, "later collection is not deducted twice across reporting months");
 equal(transactionTotals([sharedExpense], collectionState.expenseCollections).expense, 40_00, "expense-list totals use current net expense");
+equal(monthTotals(collectionState, "2026-01").spendingByCategory, [{ category: "Food", amount: 40_00 }], "category chart uses net expense after later collection");
+const legacyCollectionBackup = { ...createBackup(collectionState), version: 6 };
+equal(monthTotals(parseBackup(JSON.stringify(legacyCollectionBackup)).data, "2026-01").expenses, 40_00, "older collection backup recalculates net expense after migration");
 const collectionBackup = createBackup(collectionState); const collectionRestore = new BrowserStore(); await collectionRestore.initialize(); await collectionRestore.restore(collectionBackup);
 equal((await collectionRestore.getSnapshot()).expenseCollections, collectionState.expenseCollections, "backup and restore preserve every collection row");
 await rejects(() => collectionStore.updateTransaction(sharedExpense.id, { kind: "income", amount: 90_00, accountId: "a", destinationAccountId: null, category: "Food", date: "2026-01-10", effectiveAt: null, description: "Dinner", collections: collectionState.expenseCollections }), "changing the transaction type", "expense type cannot change while collections exist");
@@ -304,3 +313,7 @@ ok(deletionState.transactions.some((item) => item.id === "transfer"), "account d
 await verifyInvestments();
 
 console.log(`Qian verification passed: ${checks} focused checks.`);
+
+const chartItems = Array.from({ length: 16 }, (_, index) => ({ category: `Category ${index}`, amount: 100, transactionCount: 1, colorKey: `cat_${index}` }));
+equal(new Set(spendingChartColors(chartItems.slice(0, 15)).values()).size, 15, "first fifteen pie slices have distinct colours");
+equal(new Set(spendingChartColors(chartItems).values()).size, 15, "pie palette only repeats after fifteen categories");

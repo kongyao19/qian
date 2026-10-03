@@ -29,9 +29,8 @@ import {
 import { useEffect, useState, type FormEvent } from "react";
 import { investmentSource, investmentSummary, reportingTransactions, valuationChange, accountActivity, accountTotalMyr, balancesByAccount, currencyBalancesByAccount, investmentMoneyIn, monthTotals, totalForType, totalForTypeResult } from "../data/calculations";
 import { accountCurrencies, currencyInUse, accountToMyr, toMyr } from "../data/currency";
-import { analyzeTngCard, checkpointOrder, isFamilyReload, reportingKind } from "../data/tng";
+import { familyUsageCategory, analyzeTngCard, checkpointOrder, isFamilyReload, reportingKind } from "../data/tng";
 import type { Account, AccountType, Category, CategoryKind, CurrencyDefinition, ExpenseCollection, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, Valuation } from "../data/types";
-import { FAMILY_USAGE_CATEGORY } from "../data/types";
 import { accountTextColor, formatDate, formatMoney, formatNativeMoney, monthLabel } from "../lib/utils";
 import { Button, Card, Dialog, Field, Input } from "./ui";
 import { FortuneIcon, InvestmentIcon, LiquidCashIcon, MonthPicker, ProsperitySeal, YuanbaoIcon } from "./prosperity";
@@ -193,7 +192,7 @@ function CategoryManager({ snapshot, onCreate, onRename, onArchive, onDelete }: 
   const [kind, setKind] = useState<CategoryKind>("expense"); const [name, setName] = useState("");
   const [editing, setEditing] = useState<string | null>(null); const [editName, setEditName] = useState("");
   const [error, setError] = useState(""); const [working, setWorking] = useState(false);
-  const referenced = (category: Category) => snapshot.transactions.some((item) => item.kind === category.kind && item.category?.toLocaleLowerCase() === category.name.toLocaleLowerCase());
+  const referenced = (category: Category) => snapshot.transactions.some((item) => reportingKind(item) === category.kind && item.category?.toLocaleLowerCase() === category.name.toLocaleLowerCase());
   async function create(event: FormEvent) { event.preventDefault(); setWorking(true); setError(""); try { await onCreate(name, kind); setName(""); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } finally { setWorking(false); } }
   async function rename(category: Category) { setWorking(true); setError(""); try { await onRename(category.id, editName, category.kind); setEditing(null); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } finally { setWorking(false); } }
   async function remove(category: Category) { if (!window.confirm(`Remove the unused “${category.name}” category?`)) return; setWorking(true); setError(""); try { await onDelete(category.id); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } finally { setWorking(false); } }
@@ -212,8 +211,8 @@ function CategoryManager({ snapshot, onCreate, onRename, onArchive, onDelete }: 
           <h4>{group.label}</h4>
           <div className="managed-category-list">
             {snapshot.categories.filter((item) => item.kind === group.kind).map((category) => {
-              const protectedCategory = category.kind === "expense" && category.name.toLocaleLowerCase() === FAMILY_USAGE_CATEGORY.toLocaleLowerCase();
-              const used = referenced(category);
+              const protectedCategory = snapshot.tngCards.length > 0 && category.kind === "expense" && category.name === familyUsageCategory(snapshot);
+              const used = protectedCategory || referenced(category);
               return <div className="managed-category" key={category.id}>
                 {editing === category.id ? <div className="managed-category-editor">
                   <Input value={editName} onChange={(event) => setEditName(event.target.value)} autoFocus maxLength={50} />
@@ -222,13 +221,13 @@ function CategoryManager({ snapshot, onCreate, onRename, onArchive, onDelete }: 
                     <button className="category-text-action" type="button" onClick={() => setEditing(null)}>Cancel</button>
                   </div>
                 </div> : <>
-                  <span><strong>{category.name}</strong><small>{protectedCategory ? "System-managed for TNG calculations" : category.hidden ? "Archived" : used ? "Used in transaction history" : "Unused"}</small></span>
-                  {!protectedCategory && <div className="managed-category-actions">
+                  <span><strong>{category.name}</strong><small>{category.hidden ? "Archived" : used ? "Used in transaction history" : "Unused"}</small></span>
+                  <div className="managed-category-actions">
                     <button className="category-icon-action" type="button" aria-label={`Rename ${category.name}`} title="Rename" onClick={() => { setEditing(category.id); setEditName(category.name); }}><Pencil size={16} /></button>
                     {used
                       ? <button className="category-icon-action" type="button" aria-label={`${category.hidden ? "Restore" : "Archive"} ${category.name}`} title={category.hidden ? "Restore" : "Archive"} onClick={() => onArchive(category.id, !category.hidden)}>{category.hidden ? <RotateCcw size={16} /> : <Archive size={16} />}</button>
                       : <button className="category-icon-action category-icon-action-remove" type="button" aria-label={`Delete ${category.name}`} title="Delete" onClick={() => remove(category)}><Trash2 size={16} /></button>}
-                  </div>}
+                  </div>
                 </>}
               </div>;
             })}

@@ -220,7 +220,8 @@ export function monthTotals(snapshot: Snapshot, month: string) {
   const expenses = transactions
     .filter((item) => reportingKind(item) === "expense")
     .reduce((sum, item) => sum + (isFamilyReload(item) ? -1 : 1) * (item.myrAmount ?? 0), 0);
-  const reimbursements = snapshot.expenseCollections.filter((item) => item.collected && item.collectedDate?.startsWith(month) && liquidIds.has(item.receivingAccountId || ""));
+  const expenseIds = new Set(transactions.filter((item) => item.kind === "expense").map((item) => item.id));
+  const reimbursements = snapshot.expenseCollections.filter((item) => item.collected && expenseIds.has(item.transactionId));
   const reimbursementTotal = reimbursements.reduce((sum, item) => sum + (item.receivedMyrAmount ?? 0), 0);
   const categoryTotals = transactions
       .filter((item) => reportingKind(item) === "expense")
