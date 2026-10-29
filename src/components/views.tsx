@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { investmentSource, investmentSummary, reportingTransactions, valuationChange, accountActivity, accountTotalMyr, balancesByAccount, currencyBalancesByAccount, investmentMoneyIn, monthTotals, totalForType, totalForTypeResult } from "../data/calculations";
-import { accountCurrencies, currencyInUse, accountToMyr, toMyr } from "../data/currency";
+import { accountCurrencies, currencyInUse, toMyr } from "../data/currency";
 import { familyUsageCategory, analyzeTngCard, checkpointOrder, isFamilyReload, reportingKind } from "../data/tng";
 import type { Account, AccountType, Category, CategoryKind, CurrencyDefinition, ExpenseCollection, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, Valuation } from "../data/types";
 import { accountTextColor, formatDate, formatMoney, formatNativeMoney, monthLabel } from "../lib/utils";
@@ -173,8 +173,8 @@ export function DashboardView({ snapshot, month, onMonthChange, onNavigateAccoun
             <div><span>Unrealized gain / loss</span><strong className={`money ${gainTone(investmentGain)}`}>{formatMoney(investmentGain, currency)}</strong></div>
           </div>
           <div className="investment-account-list">{snapshot.accounts.filter((account) => account.type === "investment" && !account.deletedAt).map((account) => {
-            const nativeValue = balancesByAccount(snapshot)[account.id]; const multiCurrency = accountCurrencies(account).length > 1; const currentValue = multiCurrency ? accountTotalMyr(snapshot, account) : accountToMyr(account, nativeValue); const summary = investmentSummary(snapshot, account); const moneyIn = summary.investedMyr; const gain = summary.unrealizedMyr;
-            return <button type="button" key={account.id} onClick={() => onOpenAccount(account.id)}><span><strong>{account.name}</strong><small>{formatMoney(moneyIn, currency)} invested</small></span><span><strong className="money">{multiCurrency ? currentValue === null ? "MYR unavailable" : formatMoney(currentValue, "MYR") : formatNativeMoney(nativeValue, account.currencyCode)}</strong><small className={gainTone(gain)}>{currentValue === null ? "MYR unavailable" : formatMoney(currentValue, currency)}</small></span><ChevronRight size={16} /></button>;
+            const currentValue = accountTotalMyr(snapshot, account); const summary = investmentSummary(snapshot, account); const moneyIn = summary.investedMyr; const gain = summary.unrealizedMyr;
+            return <button type="button" key={account.id} onClick={() => onOpenAccount(account.id)}><span><strong>{account.name}</strong><small>{formatMoney(moneyIn, currency)} invested</small></span><span><strong className="money">{currentValue === null ? "MYR unavailable" : formatMoney(currentValue, currency)}</strong><small className={gainTone(gain)}>{gain === null ? "MYR unavailable" : gain === 0 ? "-" : `${gain > 0 ? "+" : ""}${formatMoney(gain, currency)}`}</small></span><ChevronRight size={16} /></button>;
           })}</div>
         </Card>
       </section>}

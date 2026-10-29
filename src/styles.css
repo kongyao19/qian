@@ -142,7 +142,7 @@
   .investment-account-list button > span { @apply flex min-w-0 flex-col; }
   .investment-account-list button > span:nth-child(2) { @apply items-end; }
   .investment-account-list strong { @apply truncate text-xs font-extrabold; }
-  .investment-account-list small { @apply mt-0.5 text-[10px] text-muted; }
+  .investment-account-list :where(small) { @apply mt-0.5 text-[10px] text-muted; }
   .flow-card { @apply flex items-center gap-3.5 p-4; }
   .flow-card .flow-icon { @apply grid h-9 w-9 shrink-0 place-items-center rounded-xl; }
   .flow-card > div { @apply flex min-w-0 flex-col gap-1; }
