@@ -3,17 +3,26 @@ import { Check, ChevronDown, Search } from "lucide-react";
 import { Input } from "./ui";
 import type { ComponentProps } from "react";
 
-export function ThemedSelect({ id, options, value, onChange, disabled = false, placeholder = "Choose an option", "aria-label": ariaLabel }: {
-  id?: string; options: ReadonlyArray<{ id: string; name: string }>; value: string; onChange: (value: string) => void;
+type ThemedSelectProps = {
+  id?: string; options: ReadonlyArray<{ id: string; name: string }>;
   disabled?: boolean; placeholder?: string; "aria-label"?: string;
-}) {
+} & (
+  | { multiple?: false; value: string; onChange: (value: string) => void }
+  | { multiple: true; value: string[]; onChange: (value: string[]) => void }
+);
+
+export function ThemedSelect(props: ThemedSelectProps) {
+  const { id, options, disabled = false, placeholder = "Choose an option", "aria-label": ariaLabel } = props;
   const generatedId = useId();
   const inputId = id || generatedId;
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const selected = options.find((account) => account.id === value)?.name || "";
+  function isSelected(id: string) {
+    return props.multiple ? id ? props.value.includes(id) : props.value.length === 0 : props.value === id;
+  }
+  const selected = options.filter((option) => isSelected(option.id)).map((option) => option.name).join(", ");
   const filtered = options.filter((account) => account.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const activeIndex = Math.min(active, Math.max(0, filtered.length - 1));
   const expanded = open && !disabled;
@@ -21,14 +30,17 @@ export function ThemedSelect({ id, options, value, onChange, disabled = false, p
     if (expanded) root.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
   }, [expanded, activeIndex, query]);
   function show() { if (!open && !disabled) { setQuery(""); setActive(0); setOpen(true); } }
-  function choose(accountId: string) { onChange(accountId); setOpen(false); }
+  function choose(id: string) {
+    if (props.multiple) props.onChange(!id ? [] : props.value.includes(id) ? props.value.filter((value) => value !== id) : [...props.value, id]);
+    else { props.onChange(id); setOpen(false); }
+  }
   return <div className="category-picker min-w-0" ref={root} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
   }}>
     <div className="category-input-wrap"><Search size={15} /><Input id={inputId} aria-label={ariaLabel} role="combobox"
       aria-autocomplete="list" aria-expanded={expanded} aria-controls={`${inputId}-list`}
       aria-activedescendant={expanded && filtered[activeIndex] ? `${inputId}-option-${activeIndex}` : undefined}
-      disabled={disabled} value={expanded ? query : selected} placeholder={placeholder} onFocus={show} onClick={show}
+      disabled={disabled} title={selected} value={expanded ? query : selected} placeholder={placeholder} onFocus={show} onClick={show}
       onChange={(event) => { setQuery(event.target.value); setActive(0); setOpen(true); }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && expanded) { event.preventDefault(); event.stopPropagation(); setOpen(false); }
@@ -39,17 +51,17 @@ export function ThemedSelect({ id, options, value, onChange, disabled = false, p
         }
         if (event.key === "Enter" && expanded) { event.preventDefault(); if (filtered[activeIndex]) choose(filtered[activeIndex].id); }
       }} /><ChevronDown size={15} /></div>
-    {expanded && <div className="category-popover"><div className="category-options" tabIndex={-1} id={`${inputId}-list`} role="listbox" aria-label={ariaLabel || "Options"}>
+    {expanded && <div className="category-popover"><div className="category-options" tabIndex={-1} id={`${inputId}-list`} role="listbox" aria-multiselectable={props.multiple || undefined} aria-label={ariaLabel || "Options"}>
       {filtered.length ? filtered.map((account, index) => <button type="button" tabIndex={-1} role="option" id={`${inputId}-option-${index}`}
-        aria-selected={account.id === value} data-active={index === activeIndex} className={index === activeIndex ? "active" : ""} key={account.id}
+        aria-selected={isSelected(account.id)} data-active={index === activeIndex} className={index === activeIndex ? "active" : ""} key={account.id}
         onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => choose(account.id)}>
-        <span>{account.name}</span>{account.id === value && <Check size={15} />}
+        <span>{account.name}</span>{isSelected(account.id) && <Check size={15} />}
       </button>) : <p className="category-empty">No matching options</p>}
     </div></div>}
   </div>;
 }
 
-export function AccountPicker({ accounts, emptyLabel, placeholder = "Choose an account", ...props }: Omit<ComponentProps<typeof ThemedSelect>, "options"> & {
+export function AccountPicker({ accounts, emptyLabel, placeholder = "Choose an account", ...props }: Omit<Extract<ComponentProps<typeof ThemedSelect>, { multiple?: false }>, "options"> & {
   accounts: ReadonlyArray<{ id: string; name: string }>; emptyLabel?: string;
 }) {
   return <ThemedSelect {...props} placeholder={placeholder} options={emptyLabel ? [{ id: "", name: emptyLabel }, ...accounts] : accounts} />;

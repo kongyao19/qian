@@ -276,15 +276,15 @@ export function TransactionRow({ transaction, accounts, currency, collections = 
   );
 }
 
-export type TransactionFilters = { mode: "all" | "income" | "expense"; from: string; to: string; accountId: string; category: string; query: string; kind: "all" | "income" | "expense" | "transfer" };
+export type TransactionFilters = { mode: "all" | "income" | "expense"; from: string; to: string; accountIds: string[]; categories: string[]; query: string; kind: "all" | "income" | "expense" | "transfer" };
 export function filterTransactions(transactions: FinanceTransaction[], filters: TransactionFilters): FinanceTransaction[] {
   const fixedKind = filters.mode === "all" ? null : filters.mode;
   return transactions.filter((item) => {
     if (fixedKind && reportingKind(item) !== fixedKind) return false;
     if (!fixedKind && filters.kind !== "all" && reportingKind(item) !== filters.kind) return false;
     if (filters.from && item.date < filters.from || filters.to && item.date > filters.to) return false;
-    if (filters.accountId && item.accountId !== filters.accountId && item.destinationAccountId !== filters.accountId) return false;
-    if (filters.category && (item.category || "Uncategorised") !== filters.category) return false;
+    if (filters.accountIds.length && !filters.accountIds.includes(item.accountId) && !filters.accountIds.includes(item.destinationAccountId || "")) return false;
+    if (filters.categories.length && !filters.categories.includes(item.category || "Uncategorised")) return false;
     if (filters.query.trim() && !item.description?.toLocaleLowerCase().includes(filters.query.trim().toLocaleLowerCase())) return false;
     return true;
   }).sort((a, b) => `${b.date}|${b.createdAt}`.localeCompare(`${a.date}|${a.createdAt}`));
@@ -301,25 +301,25 @@ export function TransactionsView({ snapshot, mode, initialMonth, initialCategory
   const initialFrom = initialMonth ? `${initialMonth}-01` : "";
   const initialTo = initialMonth ? new Date(Date.UTC(Number(initialMonth.slice(0, 4)), Number(initialMonth.slice(5, 7)), 0)).toISOString().slice(0, 10) : "";
   const [from, setFrom] = useState(initialFrom); const [to, setTo] = useState(initialTo);
-  const [accountId, setAccountId] = useState(initialAccountId || ""); const [category, setCategory] = useState(initialCategory || "");
+  const [accountIds, setAccountIds] = useState<string[]>(initialAccountId ? [initialAccountId] : []);
+  const [categoryNames, setCategoryNames] = useState<string[]>(initialCategory ? [initialCategory] : []);
   const [query, setQuery] = useState(""); const [kind, setKind] = useState<"all" | "income" | "expense" | "transfer">("all");
   const [collectionFilter, setCollectionFilter] = useState<"all" | "to_collect">("all");
   const fixedKind = mode === "all" ? null : mode;
   const transactions = reportingTransactions(snapshot);
-  const categories = snapshot.categories.filter((item) => mode === "all" || item.kind === mode).map(({ name, hidden }) => ({ name, hidden }));
+  const categories = [...new Map(snapshot.categories.filter((item) => mode === "all" || item.kind === mode).map(({ name, hidden }) => [name, { name, hidden }])).values()];
   for (const item of transactions) {
     if (investmentSource(item) && item.category && (mode === "all" || item.kind === mode) && !categories.some((category) => category.name === item.category)) categories.push({ name: item.category, hidden: false });
   }
   categories.sort((a, b) => a.name.localeCompare(b.name));
-  const categoryIsValid = !category || categories.some((item) => item.name === category);
-  const appliedCategory = categoryIsValid ? category : "";
-  useEffect(() => { if (category && !categoryIsValid) setCategory(""); }, [category, categoryIsValid]);
-  const baseFiltered = filterTransactions(transactions, { mode, from, to, accountId, category: appliedCategory, query, kind });
+  const appliedCategories = categoryNames.filter((name) => categories.some((item) => item.name === name));
+  useEffect(() => { if (appliedCategories.length !== categoryNames.length) setCategoryNames(appliedCategories); }, [categoryNames, appliedCategories]);
+  const baseFiltered = filterTransactions(transactions, { mode, from, to, accountIds, categories: appliedCategories, query, kind });
   const filtered = mode === "expense" && collectionFilter === "to_collect" ? baseFiltered.filter((item) => expenseCollectionSummary(item, snapshot.expenseCollections).outstanding > 0) : baseFiltered;
-  const activeCount = [from, to, accountId, appliedCategory, query.trim(), mode === "all" && kind !== "all" ? kind : "", mode === "expense" && collectionFilter !== "all" ? collectionFilter : ""].filter(Boolean).length;
+  const activeCount = [from, to, ...accountIds, ...appliedCategories, query.trim(), mode === "all" && kind !== "all" ? kind : "", mode === "expense" && collectionFilter !== "all" ? collectionFilter : ""].filter(Boolean).length;
   const totals = transactionTotals(filtered, snapshot.expenseCollections);
   const title = mode === "income" ? "Income" : mode === "expense" ? "Expenses" : "Transactions";
-  const reset = () => { setFrom(""); setTo(""); setAccountId(""); setCategory(""); setQuery(""); setKind("all"); setCollectionFilter("all"); };
+  const reset = () => { setFrom(""); setTo(""); setAccountIds([]); setCategoryNames([]); setQuery(""); setKind("all"); setCollectionFilter("all"); };
   const hasAnyForMode = transactions.some((item) => !fixedKind || item.kind === fixedKind);
   const accountMap = Object.fromEntries(snapshot.accounts.map((item) => [item.id, item]));
   return <div className="page-stack">
@@ -327,8 +327,8 @@ export function TransactionsView({ snapshot, mode, initialMonth, initialCategory
     <Card className="transaction-filters"><div className="filter-grid">
       <label><span>From</span><DatePicker value={from} onChange={(value) => setFrom(value)} /></label>
       <label><span>To</span><DatePicker value={to} onChange={(value) => setTo(value)} /></label>
-      <label><span>Account</span><AccountPicker value={accountId} onChange={(value) => setAccountId(value)} emptyLabel="All accounts" accounts={snapshot.accounts.filter((account) => !account.deletedAt)} /></label>
-      <label><span>Category</span><ThemedSelect value={appliedCategory} onChange={(value) => setCategory(value)} options={[{ id: "", name: "All categories" }, ...categories.map((item) => ({ id: item.name, name: `${item.name}${item.hidden ? " (archived)" : ""}` }))]} /></label>
+      <label><span>Account</span><ThemedSelect multiple aria-label="Account filter" value={accountIds} onChange={setAccountIds} options={[{ id: "", name: "All accounts" }, ...snapshot.accounts.filter((account) => !account.deletedAt)]} /></label>
+      <label><span>Category</span><ThemedSelect multiple aria-label="Category filter" value={appliedCategories} onChange={setCategoryNames} options={[{ id: "", name: "All categories" }, ...categories.map((item) => ({ id: item.name, name: `${item.name}${item.hidden ? " (archived)" : ""}` }))]} /></label>
       {mode === "all" && <label><span>Type</span><ThemedSelect value={kind} onChange={(value) => setKind(value as typeof kind)} options={[{"id":"all","name":"All types"}, {"id":"income","name":"Income"}, {"id":"expense","name":"Expense"}, {"id":"transfer","name":"Transfer"}]} /></label>}
       {mode === "expense" && <label><span>Collection</span><ThemedSelect value={collectionFilter} onChange={(value) => setCollectionFilter(value as typeof collectionFilter)} options={[{"id":"all","name":"All expenses"}, {"id":"to_collect","name":"To collect"}]} /></label>}
       <label className="search-filter"><span>Description</span><Input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search descriptions" /></label>

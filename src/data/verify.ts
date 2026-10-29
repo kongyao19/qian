@@ -69,9 +69,22 @@ const snapshot: Snapshot = {
 };
 equal(balancesByAccount(snapshot), { a: 112_66, b: 45_00 }, "transfer affects both accounts once");
 equal(monthTotals(snapshot, "2026-01").expenses, 12_34, "transfers stay out of spending");
-const filteredLedger = filterTransactions(ledger.map((item, index) => ({ ...item, description: ["Payday", "Lunch cafe", "Move savings"][index] })), { mode: "all", from: "2026-01-01", to: "2026-01-31", accountId: "a", category: "Food", query: "lunch", kind: "expense" });
+const filteredLedger = filterTransactions(ledger.map((item, index) => ({ ...item, description: ["Payday", "Lunch cafe", "Move savings"][index] })), { mode: "all", from: "2026-01-01", to: "2026-01-31", accountIds: ["a"], categories: ["Food"], query: "lunch", kind: "expense" });
 equal(filteredLedger.map((item) => item.id), ["expense"], "combined transaction filters narrow date, account, category, type and description");
-equal(filterTransactions([{ ...ledger[1], category: null }], { mode: "expense", from: "", to: "", accountId: "", category: "Uncategorised", query: "", kind: "all" }).map((item) => item.id), ["expense"], "uncategorised dashboard links apply the matching expense filter");
+equal(filterTransactions([{ ...ledger[1], category: null }], { mode: "expense", from: "", to: "", accountIds: [], categories: ["Uncategorised"], query: "", kind: "all" }).map((item) => item.id), ["expense"], "uncategorised dashboard links apply the matching expense filter");
+const multiLedger = [...ledger,
+  transaction({ id: "travel", kind: "expense", amount: 2000, accountId: "b", category: "Travel", date: "2026-01-05" }),
+  transaction({ id: "gift", kind: "income", amount: 3000, accountId: "b", category: "Gift", date: "2026-01-06" }),
+  transaction({ id: "unselected", kind: "expense", amount: 4000, accountId: "c", category: "Food", date: "2026-01-07" }),
+];
+const multiFilters = { mode: "all" as const, from: "", to: "", accountIds: ["a", "b"], categories: ["Food", "Travel"], query: "", kind: "all" as const };
+equal(filterTransactions(multiLedger, multiFilters).map((item) => item.id), ["travel", "expense"], "multiple accounts and categories match any selection within each group and both groups together");
+equal(transactionTotals(filterTransactions(multiLedger, multiFilters)).expense, 3234, "multi-selection totals include matching expenses once");
+equal(filterTransactions(multiLedger, { ...multiFilters, accountIds: ["b"] }).map((item) => item.id), ["travel"], "removing an account narrows the result");
+equal(filterTransactions(multiLedger, { ...multiFilters, mode: "income", categories: ["Salary", "Gift"] }).map((item) => item.id), ["gift", "income"], "income supports multiple accounts and categories");
+equal(filterTransactions(multiLedger, { ...multiFilters, mode: "expense" }).map((item) => item.id), ["travel", "expense"], "expense supports multiple accounts and categories");
+equal(filterTransactions(multiLedger, { ...multiFilters, accountIds: ["b", "c"], categories: [], kind: "transfer" }).map((item) => item.id), ["transfer"], "account filter matches incoming transfers without duplication");
+equal(filterTransactions(multiLedger, { ...multiFilters, accountIds: [], categories: [] }).length, multiLedger.length, "clearing all selections restores all transactions");
 equal(transactionTotals(ledger), { income: 50_00, expense: 12_34, transfer: 25_00 }, "transaction totals keep income, expenses and transfers separate");
 equal(accountBalance(a, [{ ...ledger[1], amount: 4_00 }], []), 96_00, "editing replaces the prior effect");
 const investment: Account = { ...liquid("fund", 100_00), type: "investment" };
