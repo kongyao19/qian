@@ -10,6 +10,7 @@ import { DEFAULT_EXPENSE_CATEGORIES } from "../data/types";
 import { ACCOUNT_COLORS, ACCOUNT_COLOR_OPTIONS } from "../data/types";
 import { collectionReceivingAccounts } from "../data/validation";
 import { accountCurrencies, accountCurrency, toMyr } from "../data/currency";
+import { investmentSummary } from "../data/calculations";
 import { accountTextColor, errorMessage, moneyInput, parseMoney, todayIso } from "../lib/utils";
 import { Button, Dialog, Field, Input, MoneyInput, Segmented, Textarea } from "./ui";
 
@@ -408,8 +409,15 @@ function InvestmentTransactionDialog({ open, onOpenChange, snapshot, transaction
   const [amount, setAmount] = useState("0.00"); const [date, setDate] = useState(todayIso()); const [description, setDescription] = useState("");
   const [error, setError] = useState(""); const [saving, setSaving] = useState(false); const [confirmDelete, setConfirmDelete] = useState(false);
   const amountRef = useRef<HTMLInputElement>(null);
+  const noteEdited = useRef(false);
   const fixedInvestment = !!initialAccountId && investmentAccounts.some((item) => item.id === initialAccountId) && !transaction;
   const selectedInvestment = investmentAccounts.find((item) => item.id === investmentId);
+  const hasUnrealizedGain = useMemo(() => selectedInvestment ? investmentSummary({
+    ...snapshot,
+    transactions: snapshot.transactions.filter((item) => item.date <= date),
+    valuations: snapshot.valuations.filter((item) => item.date <= date),
+    expenseCollections: snapshot.expenseCollections.filter((item) => item.collectedDate && item.collectedDate <= date),
+  }, selectedInvestment).unrealized > 0 : false, [snapshot, selectedInvestment, date]);
   const compatibleCashAccounts = cashAccounts.filter((item) => !selectedInvestment || accountCurrencies(item).some((holding) => holding.currencyCode === investmentCurrency));
   useEffect(() => {
     if (!open) return;
@@ -424,9 +432,12 @@ function InvestmentTransactionDialog({ open, onOpenChange, snapshot, transaction
     setInvestmentCurrency(transaction?.currencyCode || accountCurrencies(originalInvestment || investmentAccounts.find((item) => item.id === initialAccountId) || investmentAccounts[0])[0]?.currencyCode || "MYR");
     setCashId(transaction ? originalCash && !originalCash.deletedAt ? originalCash.id : "" : "");
     setAmount(transaction ? moneyInput(transaction.amount) : "0.00"); setDate(transaction?.date || todayIso());
-    setDescription(transaction?.description || ""); setError(""); setConfirmDelete(false);
+    setDescription(transaction?.description || ""); noteEdited.current = false; setError(""); setConfirmDelete(false);
     window.setTimeout(() => amountRef.current?.focus(), 50);
   }, [open, transaction, initialAccountId, snapshot.accounts, snapshot.tngCards]);
+  useEffect(() => {
+    if (open && !transaction && !noteEdited.current) setDescription(action === "withdraw" && hasUnrealizedGain ? "Investment gain" : "");
+  }, [open, transaction, action, hasUnrealizedGain]);
   async function submit(event: FormEvent) {
     event.preventDefault(); const minor = parseMoney(amount);
     if (minor === null || minor <= 0) return setError("Enter an amount greater than zero.");
@@ -460,7 +471,7 @@ function InvestmentTransactionDialog({ open, onOpenChange, snapshot, transaction
       <div className="form-grid"><Field label={`Amount (${investmentCurrency || "currency"})`} htmlFor="investment-amount"><MoneyInput ref={amountRef} id="investment-amount" value={amount} onValueChange={setAmount} onRejectedPaste={setError} /></Field><Field label="Date" htmlFor="investment-date"><DatePicker id="investment-date" value={date} onChange={(value) => setDate(value)} /></Field></div>
       <Field label="Investment" htmlFor="investment-account"><AccountPicker id="investment-account" value={investmentId} disabled={fixedInvestment} onChange={(value) => { const nextId = value; const nextInvestment = investmentAccounts.find((item) => item.id === nextId); const nextCode = accountCurrencies(nextInvestment)[0]?.currencyCode || "MYR"; setInvestmentId(nextId); setInvestmentCurrency(nextCode); if (cashId && !accountCurrency(snapshot.accounts.find((item) => item.id === cashId), nextCode)) setCashId(""); }} placeholder="Choose an investment" accounts={investmentAccounts} /></Field>
       <Field label={action === "invest" ? "Paid from" : "Deposit to"} htmlFor="investment-cash-account"><AccountPicker id="investment-cash-account" value={cashId} onChange={(value) => setCashId(value)} placeholder="Choose liquid cash" accounts={compatibleCashAccounts} /></Field>
-      <Field label="Note (optional)" htmlFor="investment-description"><Textarea id="investment-description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder={action === "invest" ? "e.g. Monthly contribution" : "e.g. Partial withdrawal"} maxLength={240} /></Field>
+      <Field label="Note (optional)" htmlFor="investment-description"><Textarea id="investment-description" value={description} onChange={(e) => { noteEdited.current = true; setDescription(e.target.value); }} placeholder={action === "invest" ? "e.g. Monthly contribution" : "e.g. Partial withdrawal"} maxLength={240} /></Field>
     </form>
   </Dialog>;
 }

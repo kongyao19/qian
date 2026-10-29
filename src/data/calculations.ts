@@ -129,6 +129,11 @@ export function investmentSource(transaction: FinanceTransaction): InvestmentSou
   return (transaction as InvestmentEntry).investmentSource;
 }
 
+export function investmentCategory(snapshot: Snapshot, kind: "income" | "expense"): string {
+  const id = kind === "income" ? snapshot.settings.investmentGainCategoryId : snapshot.settings.investmentLossCategoryId;
+  return snapshot.categories.find((item) => item.id === id && item.kind === kind)?.name ?? (kind === "income" ? "Investment" : "Investment loss");
+}
+
 function portion(total: number | null, amount: number, whole: number): number | null {
   return total === null ? null : amount === whole ? total : Math.round(total * (amount / whole));
 }
@@ -156,7 +161,7 @@ export function investmentSummary(snapshot: Snapshot, account: Account, strict =
         const entries: InvestmentEntry[] = [];
         if (gain) entries.push({ ...item, id: `${item.id}:gain`, kind: "income", amount: gain, myrAmount: gainMyr,
           destinationAmount: receivedGain, destinationMyrAmount: receivedGainMyr,
-          category: "Investment gain", investmentSource: source });
+          category: investmentCategory(snapshot, "income"), investmentSource: source });
         if (principal) entries.push({ ...item, id: `${item.id}:principal`, amount: principal,
           myrAmount: item.myrAmount === null ? null : item.myrAmount - (gainMyr ?? 0),
           destinationAmount: (item.destinationAmount ?? item.amount) - receivedGain,
@@ -175,7 +180,7 @@ export function investmentSummary(snapshot: Snapshot, account: Account, strict =
       losses.push({ id: `${item.id}:loss:${account.id}`, kind: "expense", amount: loss, myrAmount: toMyr(loss, rate),
         rate, currencyCode: account.currencyCode,
         accountId: account.id, destinationAccountId: null, destinationAmount: null, destinationMyrAmount: null, destinationCurrencyCode: null,
-        category: "Investment loss", description: null, date: event.date, effectiveAt: null,
+        category: investmentCategory(snapshot, "expense"), description: null, date: event.date, effectiveAt: null,
         createdAt: event.createdAt, updatedAt: event.createdAt, systemManaged: false, tngCheckpointId: null, intervalStart: null, intervalEnd: null,
         investmentSource: { kind: event.kind, id: item.id, accountId: account.id } });
       actual -= loss;

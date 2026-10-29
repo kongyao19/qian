@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { newId } from "../lib/utils";
 import { adoptBackupPassword, authorizeSensitiveAction, hasAppPassword, initializeAppLock, removeAppPassword, requireUnlocked } from "./auth";
 import { backupRequiresPassword, decryptBackup, parseBackup } from "./backup";
-import { validateInvestmentHistory } from "./calculations";
+import { investmentCategory, reportingTransactions, validateInvestmentHistory } from "./calculations";
 import { familyUsageCategory, reconcileTng, reportingKind } from "./tng";
 import type {
   Account, AccountInput, Category, CategoryInput, CurrencyDefinition, DataStore, ExpenseCollection, FinanceTransaction, QianBackup,
@@ -35,7 +35,20 @@ function initialSnapshot(): Snapshot {
 
 function addMissingCategories(snapshot: Snapshot): boolean {
   let changed = false;
-  const referenced = new Set(snapshot.transactions.filter((item) => item.kind !== "transfer" && item.category)
+  const previousGain = snapshot.categories.find((item) => item.kind === "income" && item.name === "Investment gain"
+    && !snapshot.settings.investmentGainCategoryId);
+  if (previousGain) {
+    const investment = snapshot.categories.find((item) => item.kind === "income" && item.name.toLocaleLowerCase() === "investment");
+    if (investment) snapshot.categories = snapshot.categories.filter((item) => item.id !== previousGain.id);
+    else previousGain.name = "Investment";
+    snapshot.settings.investmentGainCategoryId = investment?.id || previousGain.id;
+    snapshot.transactions.forEach((item) => {
+      if (item.kind === "income" && item.category === "Investment gain") item.category = investment?.name || "Investment";
+    });
+    changed = true;
+  }
+  const transactions = reportingTransactions(snapshot);
+  const referenced = new Set(transactions.filter((item) => item.kind !== "transfer" && item.category)
     .map((item) => `${item.kind}:${item.category!.trim().toLocaleLowerCase()}`));
   const beforePrune = snapshot.categories.length;
   const retiredDefault = (item: Category) => /^cat_default_/.test(item.id) && /^(food|parking|supper)$/i.test(item.name.trim());
@@ -54,10 +67,14 @@ function addMissingCategories(snapshot: Snapshot): boolean {
     seen.add(key); changed = true;
   };
   if (!snapshot.categories.length && !snapshot.transactions.length) DEFAULT_EXPENSE_CATEGORIES.forEach((name) => add(name, "expense"));
-  snapshot.transactions.forEach((item) => {
+  transactions.forEach((item) => {
     if (item.kind === "expense" && item.category) add(item.category, "expense");
     if (item.kind === "income" && item.category && !item.systemManaged) add(item.category, "income");
   });
+  if (!snapshot.settings.investmentGainCategoryId) {
+    const gain = snapshot.categories.find((item) => item.kind === "income" && item.name === "Investment");
+    if (gain) { snapshot.settings.investmentGainCategoryId = gain.id; changed = true; }
+  }
   if (snapshot.tngCards.length) add(familyUsageCategory(snapshot), "expense");
   return changed;
 }
@@ -213,6 +230,10 @@ abstract class SnapshotStore implements DataStore {
     const index = snapshot.categories.findIndex((item) => item.id === id); if (index < 0) throw new Error("Category not found.");
     const current = snapshot.categories[index];
     if (current.kind === "expense" && current.name === familyUsageCategory(snapshot)) snapshot.settings.familyUsageCategoryId = current.id;
+    if (current.name === investmentCategory(snapshot, current.kind)) {
+      if (current.kind === "income") snapshot.settings.investmentGainCategoryId = current.id;
+      else snapshot.settings.investmentLossCategoryId = current.id;
+    }
     if (input.kind !== current.kind) throw new Error("A category type cannot be changed.");
     const name = input.name.trim();
     const duplicate = snapshot.categories.find((item) => item.id !== id && item.kind === current.kind && item.name.toLocaleLowerCase() === name.toLocaleLowerCase());
@@ -232,8 +253,10 @@ abstract class SnapshotStore implements DataStore {
     const snapshot = await this.loadSnapshot(); const category = snapshot.categories.find((item) => item.id === id);
     if (!category) throw new Error("Category not found.");
     if (snapshot.tngCards.length > 0 && category.kind === "expense" && category.name === familyUsageCategory(snapshot)) throw new Error("Family usage is required for automatic TNG calculations.");
-    if (snapshot.transactions.some((item) => reportingKind(item) === category.kind && item.category?.toLocaleLowerCase() === category.name.toLocaleLowerCase())) throw new Error("This category is used by transactions. Archive it instead.");
+    if (reportingTransactions(snapshot).some((item) => reportingKind(item) === category.kind && item.category?.toLocaleLowerCase() === category.name.toLocaleLowerCase())) throw new Error("This category is used by transactions. Archive it instead.");
     if (snapshot.settings.familyUsageCategoryId === id) delete snapshot.settings.familyUsageCategoryId;
+    if (snapshot.settings.investmentGainCategoryId === id) delete snapshot.settings.investmentGainCategoryId;
+    if (snapshot.settings.investmentLossCategoryId === id) delete snapshot.settings.investmentLossCategoryId;
     snapshot.categories = snapshot.categories.filter((item) => item.id !== id); await this.commit(snapshot);
   }
 
@@ -604,7 +627,7 @@ class SqliteStore extends SnapshotStore {
         SELECT json_extract(value,'$.id'),json_extract(value,'$.transactionId'),json_extract(value,'$.personName'),CAST(json_extract(value,'$.amount') AS INTEGER),CAST(json_extract(value,'$.receivedAmount') AS INTEGER),CAST(json_extract(value,'$.receivedMyrAmount') AS INTEGER),json_extract(value,'$.receivedCurrencyCode'),CAST(json_extract(value,'$.collected') AS INTEGER),json_extract(value,'$.receivingAccountId'),json_extract(value,'$.collectedDate'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.expenseCollections');
       INSERT INTO valuations(id,account_id,value,date,note,created_at)
         SELECT json_extract(value,'$.id'),json_extract(value,'$.accountId'),CAST(json_extract(value,'$.value') AS INTEGER),json_extract(value,'$.date'),json_extract(value,'$.note'),json_extract(value,'$.createdAt') FROM json_each(NEW.payload,'$.data.valuations');
-      INSERT INTO settings(key,value) SELECT 'familyUsageCategoryId',json_extract(NEW.payload,'$.data.settings.familyUsageCategoryId') WHERE json_type(NEW.payload,'$.data.settings.familyUsageCategoryId') = 'text';
+      INSERT INTO settings(key,value) SELECT key,value FROM json_each(NEW.payload,'$.data.settings') WHERE key IN ('familyUsageCategoryId','investmentGainCategoryId','investmentLossCategoryId') AND type = 'text';
       INSERT INTO settings(key,value) VALUES ('currency',json_extract(NEW.payload,'$.data.settings.currency'));
       INSERT OR REPLACE INTO settings(key,value) SELECT 'lastAccountId',json_extract(NEW.payload,'$.data.settings.lastAccountId') WHERE json_type(NEW.payload,'$.data.settings.lastAccountId') != 'null';
       DELETE FROM restore_requests;
@@ -633,7 +656,9 @@ class SqliteStore extends SnapshotStore {
       valuations,
       categories: rawCategories.map((item) => ({ ...item, hidden: Boolean(item.hidden) })),
       tngCards: cards, tngCheckpoints,
-      settings: { currency: rows.currency || "MYR", lastAccountId: rows.lastAccountId || null, ...(rows.familyUsageCategoryId ? { familyUsageCategoryId: rows.familyUsageCategoryId } : {}) },
+      settings: { currency: rows.currency || "MYR", lastAccountId: rows.lastAccountId || null, ...(rows.familyUsageCategoryId ? { familyUsageCategoryId: rows.familyUsageCategoryId } : {}),
+        ...(rows.investmentGainCategoryId ? { investmentGainCategoryId: rows.investmentGainCategoryId } : {}),
+        ...(rows.investmentLossCategoryId ? { investmentLossCategoryId: rows.investmentLossCategoryId } : {}) },
     };
   }
 

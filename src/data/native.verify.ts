@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getStore } from "./store";
 import { setupPassword, initializeAppLock, unlockApp, changePassword, hasAppPassword, continueWithoutPassword } from "./auth";
 import { serializeBackup } from "./backup";
-import { balancesByAccount, investmentSummary } from "./calculations";
+import { balancesByAccount, investmentSummary, reportingTransactions } from "./calculations";
 
 assert.equal(await initializeAppLock(), false);
 await setupPassword("native test password");
@@ -69,4 +69,21 @@ assert.equal((await store.getSnapshot()).transactions.find((item) => item.system
 const familyBackup = await serializeBackup(await store.getSnapshot(), null);
 await store.restoreBackupFile(familyBackup);
 assert.equal((await store.getSnapshot()).settings.familyUsageCategoryId, family.id);
+const investmentCash = await store.createAccount({ name: "Investment cash", type: "liquid", color: "#166534", openingBalance: 0 });
+const profitFund = await store.createAccount({ name: "Profit fund", type: "investment", color: "#166534", openingBalance: 1000 });
+await store.createValuation({ accountId: profitFund.id, value: 1200, date: "2026-09-01", note: null });
+await store.createTransaction({ ...input, accountId: profitFund.id, destinationAccountId: investmentCash.id, amount: 1200, date: "2026-09-02" });
+const lossFund = await store.createAccount({ name: "Loss fund", type: "investment", color: "#166534", openingBalance: 1000 });
+await store.createValuation({ accountId: lossFund.id, value: 0, date: "2026-09-01", note: null });
+const investmentCategories = (await store.getSnapshot()).categories.filter((item) => ["Investment", "Investment loss"].includes(item.name));
+assert.equal(investmentCategories.length, 2);
+for (const category of investmentCategories) {
+  await store.updateCategory(category.id, { kind: category.kind, name: `Managed ${category.name}` });
+  await store.setCategoryArchived(category.id, true);
+}
+const managed = await store.getSnapshot();
+await invoke("test_reopen"); await continueWithoutPassword();
+assert.deepEqual(await store.getSnapshot(), managed, "desktop stores investment category links and archive state");
+await store.restoreBackupFile(await serializeBackup(managed, null));
+assert.deepEqual(reportingTransactions(await store.getSnapshot()), reportingTransactions(managed), "desktop backup restore retains managed investment categories");
 console.log("Native integration passed: real schema, encrypted persistence, investment withdrawals, reopening, password changes, backup restore, and reset.");

@@ -325,6 +325,11 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
   if (data.settings.familyUsageCategoryId !== undefined && !data.categories.some((item) => item.id === data.settings.familyUsageCategoryId && item.kind === "expense")) {
     throw new Error("The backup has an invalid family usage category.");
   }
+  for (const [key, kind] of [["investmentGainCategoryId", "income"], ["investmentLossCategoryId", "expense"]] as const) {
+    if (data.settings[key] !== undefined && !data.categories.some((item) => item.id === data.settings[key] && item.kind === kind)) {
+      throw new Error("The backup has an invalid investment category.");
+    }
+  }
   if (data.settings.lastAccountId !== null && !accountIds.has(data.settings.lastAccountId)) {
     throw new Error("The backup refers to a missing last-used account.");
   }

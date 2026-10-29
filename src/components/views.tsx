@@ -192,7 +192,8 @@ function CategoryManager({ snapshot, onCreate, onRename, onArchive, onDelete }: 
   const [kind, setKind] = useState<CategoryKind>("expense"); const [name, setName] = useState("");
   const [editing, setEditing] = useState<string | null>(null); const [editName, setEditName] = useState("");
   const [error, setError] = useState(""); const [working, setWorking] = useState(false);
-  const referenced = (category: Category) => snapshot.transactions.some((item) => reportingKind(item) === category.kind && item.category?.toLocaleLowerCase() === category.name.toLocaleLowerCase());
+  const transactions = reportingTransactions(snapshot);
+  const referenced = (category: Category) => transactions.some((item) => reportingKind(item) === category.kind && item.category?.toLocaleLowerCase() === category.name.toLocaleLowerCase());
   async function create(event: FormEvent) { event.preventDefault(); setWorking(true); setError(""); try { await onCreate(name, kind); setName(""); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } finally { setWorking(false); } }
   async function rename(category: Category) { setWorking(true); setError(""); try { await onRename(category.id, editName, category.kind); setEditing(null); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } finally { setWorking(false); } }
   async function remove(category: Category) { if (!window.confirm(`Remove the unused “${category.name}” category?`)) return; setWorking(true); setError(""); try { await onDelete(category.id); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } finally { setWorking(false); } }

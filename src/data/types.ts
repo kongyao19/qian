@@ -200,6 +200,8 @@ export interface Settings {
   currency: string;
   lastAccountId: string | null;
   familyUsageCategoryId?: string;
+  investmentGainCategoryId?: string;
+  investmentLossCategoryId?: string;
 }
 
 export interface Snapshot {
