@@ -21,7 +21,6 @@ import { accountCurrency, defaultCurrencies, toMyr } from "./currency";
 
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const dateTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/;
-const genericCategoryPattern = /^others?$/i;
 
 export function validateAccount(input: AccountInput): void {
   if (!input.name.trim()) throw new Error("Account name is required.");
@@ -122,7 +121,7 @@ export function validateTngCheckpoint(input: TngCheckpointInput): void {
 }
 
 function legacyCategory(id: string, name: string, kind: "expense" | "income", createdAt: string): Category {
-  return { id, name, kind, hidden: genericCategoryPattern.test(name), createdAt };
+  return { id, name, kind, hidden: false, createdAt };
 }
 
 export function upgradeBackup(value: unknown): unknown {

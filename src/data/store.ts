@@ -39,11 +39,11 @@ function addMissingCategories(snapshot: Snapshot): boolean {
     .map((item) => `${item.kind}:${item.category!.trim().toLocaleLowerCase()}`));
   const beforePrune = snapshot.categories.length;
   const retiredDefault = (item: Category) => /^cat_default_/.test(item.id) && /^(food|parking|supper)$/i.test(item.name.trim());
-  snapshot.categories = snapshot.categories.filter((item) => (!/^others?$/i.test(item.name.trim()) && !retiredDefault(item))
+  snapshot.categories = snapshot.categories.filter((item) => !retiredDefault(item)
     || referenced.has(`${item.kind}:${item.name.trim().toLocaleLowerCase()}`));
   if (snapshot.categories.length !== beforePrune) changed = true;
   for (const item of snapshot.categories) {
-    if ((/^others?$/i.test(item.name.trim()) || retiredDefault(item)) && !item.hidden) { item.hidden = true; changed = true; }
+    if (retiredDefault(item) && !item.hidden) { item.hidden = true; changed = true; }
   }
   const seen = new Set(snapshot.categories.map((item) => `${item.kind}:${item.name.toLocaleLowerCase()}`));
   const add = (name: string, kind: "expense" | "income", hidden = false) => {
@@ -55,8 +55,8 @@ function addMissingCategories(snapshot: Snapshot): boolean {
   };
   if (!snapshot.categories.length && !snapshot.transactions.length) DEFAULT_EXPENSE_CATEGORIES.forEach((name) => add(name, "expense"));
   snapshot.transactions.forEach((item) => {
-    if (item.kind === "expense" && item.category) add(item.category, "expense", /^others?$/i.test(item.category.trim()));
-    if (item.kind === "income" && item.category && !item.systemManaged) add(item.category, "income", /^others?$/i.test(item.category.trim()));
+    if (item.kind === "expense" && item.category) add(item.category, "expense");
+    if (item.kind === "income" && item.category && !item.systemManaged) add(item.category, "income");
   });
   if (snapshot.tngCards.length) add(familyUsageCategory(snapshot), "expense");
   return changed;
@@ -202,7 +202,6 @@ abstract class SnapshotStore implements DataStore {
     validateCategory(input);
     const snapshot = await this.loadSnapshot();
     const name = input.name.trim();
-    if (/^others?$/i.test(name)) throw new Error("Choose a more specific category name.");
     const duplicate = snapshot.categories.find((item) => item.kind === input.kind && item.name.toLocaleLowerCase() === name.toLocaleLowerCase());
     if (duplicate) throw new Error(`The ${duplicate.name} category already exists.`);
     const category: Category = { id: newId("cat"), name, kind: input.kind, hidden: false, createdAt: new Date().toISOString() };
@@ -215,7 +214,7 @@ abstract class SnapshotStore implements DataStore {
     const current = snapshot.categories[index];
     if (current.kind === "expense" && current.name === familyUsageCategory(snapshot)) snapshot.settings.familyUsageCategoryId = current.id;
     if (input.kind !== current.kind) throw new Error("A category type cannot be changed.");
-    const name = input.name.trim(); if (/^others?$/i.test(name)) throw new Error("Choose a more specific category name.");
+    const name = input.name.trim();
     const duplicate = snapshot.categories.find((item) => item.id !== id && item.kind === current.kind && item.name.toLocaleLowerCase() === name.toLocaleLowerCase());
     if (duplicate) throw new Error(`The ${duplicate.name} category already exists.`);
     snapshot.categories[index] = { ...current, name };

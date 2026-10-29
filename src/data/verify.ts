@@ -169,7 +169,18 @@ equal(analyzeTng(state).filter((item) => item.checkpoint.cardId === secondCard.i
 ok(state.accounts.some((item) => item.id === secondCard.accountId && item.type === "liquid"), "each TNG card remains manageable as liquid cash");
 
 await rejects(() => store.createCategory({ name: " food ", kind: "expense" }), "already exists", "categories prevent case-insensitive duplicates");
-await rejects(() => store.createCategory({ name: "Others", kind: "expense" }), "specific", "generic category cannot be recreated");
+for (const kind of ["expense", "income"] as const) {
+  const other = await store.createCategory({ name: "Other", kind });
+  await store.updateCategory(other.id, { name: "Others", kind });
+  const reopened = new BrowserStore(); await reopened.initialize();
+  const category = (await reopened.getSnapshot()).categories.find((item) => item.id === other.id);
+  equal(category?.name, "Others", `${kind} generic category survives rename and restart`);
+  equal(category?.hidden, false, `${kind} generic category remains selectable`);
+  await store.setCategoryArchived(other.id, true);
+  equal((await store.getSnapshot()).categories.find((item) => item.id === other.id)?.hidden, true, "generic category respects manual archive");
+  await store.setCategoryArchived(other.id, false);
+  await store.deleteCategory(other.id);
+}
 const dining = await store.createCategory({ name: "  Dining out  ", kind: "expense" });
 equal(dining.name, "Dining out", "inline category creation trims names");
 const diningTransaction = await store.createTransaction({ kind: "expense", amount: 12_00, accountId: wallet.id, destinationAccountId: null, category: dining.name, date: "2026-09-04", effectiveAt: null, description: "Dinner out" });
@@ -218,7 +229,7 @@ equal(await restoreTarget.getSnapshot(), state, "complete restore retains catego
 const legacy = { format: "qianlai-backup", version: 1, exportedAt: createdAt, data: { accounts: [a], transactions: [transaction({ id: "old", kind: "expense", amount: 100, accountId: "a", date: "2026-01-01", category: "Others" })].map(({ effectiveAt: _e, systemManaged: _s, tngCheckpointId: _t, intervalStart: _i, intervalEnd: _n, ...item }) => item), valuations: [], settings: { currency: "MYR", lastAccountId: null } } };
 const migrated = parseBackup(JSON.stringify(legacy));
 equal(migrated.version, 9, "version 1 backup migrates non-destructively");
-equal(migrated.data.categories.find((item) => item.name === "Others")?.hidden, true, "historical generic category is retained but hidden");
+equal(migrated.data.categories.find((item) => item.name === "Others")?.hidden, false, "historical generic category remains selectable");
 ok(!migrated.data.categories.some((item) => item.name === "Other"), "unused generic category is not seeded");
 const version3WithOther = { ...createBackup(state), version: 3, data: { ...state, accounts: state.accounts.map((item, index) => index === 0 ? { ...item, type: "other" } : item) } };
 equal(parseBackup(JSON.stringify(version3WithOther)).data.accounts[0].type, "investment", "version 3 other assets migrate into investments");

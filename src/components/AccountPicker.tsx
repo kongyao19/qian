@@ -39,7 +39,7 @@ export function ThemedSelect({ id, options, value, onChange, disabled = false, p
         }
         if (event.key === "Enter" && expanded) { event.preventDefault(); if (filtered[activeIndex]) choose(filtered[activeIndex].id); }
       }} /><ChevronDown size={15} /></div>
-    {expanded && <div className="category-popover"><div className="category-options" id={`${inputId}-list`} role="listbox" aria-label={ariaLabel || "Options"}>
+    {expanded && <div className="category-popover"><div className="category-options" tabIndex={-1} id={`${inputId}-list`} role="listbox" aria-label={ariaLabel || "Options"}>
       {filtered.length ? filtered.map((account, index) => <button type="button" tabIndex={-1} role="option" id={`${inputId}-option-${index}`}
         aria-selected={account.id === value} data-active={index === activeIndex} className={index === activeIndex ? "active" : ""} key={account.id}
         onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => choose(account.id)}>

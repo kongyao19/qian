@@ -222,7 +222,6 @@ function CategoryPicker({ id, kind, categories, value, onChange, onCreate, curre
   const available = selectableCategories(categories, kind, currentHistorical);
   const filtered = available.filter((item) => item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const exact = categories.find((item) => item.kind === kind && item.name.toLocaleLowerCase() === query.trim().toLocaleLowerCase());
-  const genericName = /^others?$/i.test(query.trim());
   async function create() {
     const name = query.trim(); if (!name) return setError("Enter a category name.");
     setCreating(true); setError("");
@@ -244,11 +243,10 @@ function CategoryPicker({ id, kind, categories, value, onChange, onCreate, curre
           else if (!exact && query.trim()) void create();
         }
       }} placeholder="Search categories" /><ChevronDown size={15} /></div>
-    {open && <div className="category-popover"><div className="category-options" id={`${id}-list`} role="listbox">
+    {open && <div className="category-popover"><div className="category-options" tabIndex={-1} id={`${id}-list`} role="listbox">
       {filtered.map((item, index) => <button type="button" id={`${id}-option-${item.id}`} role="option" aria-selected={item.name === value} className={index === active ? "active" : ""} key={item.id} onMouseEnter={() => setActive(index)} onClick={() => { onChange(item.name); setQuery(item.name); setOpen(false); }}><span>{item.name}</span>{item.name === value && <Check size={15} />}</button>)}
-      {!exact && query.trim() && !genericName && <button type="button" className="create-category" onClick={create} disabled={creating}><Plus size={15} /><span>{creating ? "Creating…" : `Create “${query.trim()}”`}</span></button>}
+      {!exact && query.trim() && <button type="button" className="create-category" onClick={create} disabled={creating}><Plus size={15} /><span>{creating ? "Creating…" : `Create “${query.trim()}”`}</span></button>}
       {!filtered.length && (exact || !query.trim()) && <p>No matching categories.</p>}
-      {genericName && !exact && <p>Choose a more specific category name.</p>}
     </div></div>}
     {error && <p className="field-error" role="alert">{error}</p>}
   </div>;
