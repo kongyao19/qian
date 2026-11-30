@@ -1,5 +1,6 @@
-import { useState, type KeyboardEvent } from "react";
+import { useState } from "react";
 import { formatMoney } from "../lib/utils";
+import { DonutRing } from "./donut-ring";
 
 export type SpendingCategoryDatum = {
   category: string;
@@ -42,12 +43,10 @@ export function spendingChartColors(items: SpendingCategoryDatum[]): Map<string,
   const colors = new Map(items.map((item) => [item.category, stableCategoryColor(item.colorKey)]));
   const slices = items.filter((item) => item.amount > 0);
   slices.forEach((item, index) => {
-    let paletteIndex = index % spendingPalette.length;
+    const paletteIndex = index % spendingPalette.length;
     // The last slice also borders the first slice on the ring.
-    if (index > 0 && index === slices.length - 1 && paletteIndex === 0) {
-      paletteIndex = 2;
-    }
-    colors.set(item.category, spendingPalette[paletteIndex]);
+    const repeatsFirst = index > 0 && index === slices.length - 1 && paletteIndex === 0;
+    colors.set(item.category, spendingPalette[repeatsFirst ? 2 : paletteIndex]);
   });
   return colors;
 }
@@ -57,7 +56,7 @@ export function categoryPercentage(amount: number, total: number): number {
   return amount / total * 100;
 }
 
-function formatPercentage(value: number): string {
+export function formatPercentage(value: number): string {
   if (!Number.isFinite(value)) return "0%";
   if (value > 0 && value < 0.1) return "<0.1%";
   return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value)}%`;
@@ -74,14 +73,6 @@ export function SpendingDonut({ items, total, currency, onSelect }: {
   const chartItems = items.filter((item) => item.amount > 0);
   const colors = spendingChartColors(items);
   const active = items.find((item) => item.category === activeCategory) ?? null;
-  let offset = 0;
-
-  const activateWithKeyboard = (event: KeyboardEvent<SVGCircleElement>, category: string) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      onSelect(category);
-    }
-  };
 
   if (!chartItems.length || positiveTotal <= 0) {
     return (
@@ -95,35 +86,18 @@ export function SpendingDonut({ items, total, currency, onSelect }: {
   return (
     <div className="spending-visualization">
       <div className="donut-area">
-        <svg className="spending-donut" viewBox="0 0 120 120" aria-label="Spending by category chart">
-          <circle className="donut-track" cx="60" cy="60" r="45" pathLength="100" />
-          {chartItems.map((item) => {
-            const share = item.amount / positiveTotal * 100;
-            const dashOffset = -offset;
-            offset += share;
-            const percentage = categoryPercentage(item.amount, total);
-            const label = `${item.category}: ${formatMoney(item.amount, currency)}, ${formatPercentage(percentage)}, ${item.transactionCount} expense transaction${item.transactionCount === 1 ? "" : "s"}`;
-            return (
-              <circle
-                key={item.category}
-                className={`donut-slice ${activeCategory === item.category ? "is-active" : ""}`}
-                cx="60" cy="60" r="45" pathLength="100"
-                stroke={colors.get(item.category)}
-                strokeDasharray={`${share} ${100 - share}`}
-                strokeDashoffset={dashOffset}
-                aria-label={label}
-                role="button"
-                tabIndex={0}
-                onMouseEnter={() => setActiveCategory(item.category)}
-                onMouseLeave={() => setActiveCategory(null)}
-                onFocus={() => setActiveCategory(item.category)}
-                onBlur={() => setActiveCategory(null)}
-                onClick={() => onSelect(item.category)}
-                onKeyDown={(event) => activateWithKeyboard(event, item.category)}
-              />
-            );
-          })}
-        </svg>
+        <DonutRing
+          label="Spending by category chart"
+          activeId={activeCategory}
+          onActivate={setActiveCategory}
+          onSelect={onSelect}
+          slices={chartItems.map(({ category, amount, transactionCount }) => ({
+            id: category,
+            share: categoryPercentage(amount, positiveTotal),
+            color: colors.get(category),
+            label: `${category}: ${formatMoney(amount, currency)}, ${formatPercentage(categoryPercentage(amount, total))}, ${transactionCount} expense transaction${transactionCount === 1 ? "" : "s"}`,
+          }))}
+        />
         <div className="donut-center" aria-live="polite" role={active ? "tooltip" : undefined}>
           {active ? <>
             <span className="donut-active-name">{active.category}</span>

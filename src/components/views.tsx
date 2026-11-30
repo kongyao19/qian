@@ -27,7 +27,7 @@ import {
   TrendingDown,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { investmentSource, investmentSummary, reportingTransactions, valuationChange, accountActivity, accountTotalMyr, balancesByAccount, currencyBalancesByAccount, investmentMoneyIn, monthTotals, totalForType, totalForTypeResult } from "../data/calculations";
+import { investmentSource, investmentSummary, reportingTransactions, valuationChange, accountActivity, accountTotalMyr, balancesByAccount, currencyBalancesByAccount, monthTotals, totalForTypeResult } from "../data/calculations";
 import { accountCurrencies, currencyInUse, toMyr } from "../data/currency";
 import { familyUsageCategory, analyzeTngCard, checkpointOrder, isFamilyReload, reportingKind } from "../data/tng";
 import type { Account, AccountType, Category, CategoryKind, CurrencyDefinition, ExpenseCollection, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, Valuation } from "../data/types";
@@ -35,9 +35,29 @@ import { accountTextColor, formatDate, formatMoney, formatNativeMoney, monthLabe
 import { Button, Card, Dialog, Field, Input } from "./ui";
 import { FortuneIcon, InvestmentIcon, LiquidCashIcon, MonthPicker, ProsperitySeal, YuanbaoIcon } from "./prosperity";
 import { SpendingDonut, type SpendingCategoryDatum } from "./spending-donut";
+import { PortfolioAllocation } from "./portfolio-allocation";
 
 function gainTone(amount: number | null): string {
   return amount === null || amount === 0 ? "" : amount < 0 ? "negative" : "positive";
+}
+
+const investmentReturnFormat = new Intl.NumberFormat(undefined, {
+  style: "percent",
+  signDisplay: "exceptZero",
+  useGrouping: false,
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+function UnrealizedGain({ amount, rate, currency }: { amount: number | null; rate: number | null; currency: string }) {
+  return (
+    <strong className={`money ${gainTone(amount)}`}>
+      {amount === null ? "MYR unavailable" : `${amount > 0 ? "+" : ""}${formatMoney(amount, currency)}`}
+      <span className="investment-gain-rate" title={rate === null ? "Unrealized return unavailable" : "Unrealized return on money invested"}>
+        {rate === null ? "—" : investmentReturnFormat.format(rate)}
+      </span>
+    </strong>
+  );
 }
 
 const accountLabels: Record<AccountType, string> = {
@@ -95,13 +115,27 @@ export function DashboardView({ snapshot, month, onMonthChange, onNavigateAccoun
 }) {
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const { currency } = snapshot.settings;
-  const cash = totalForType(snapshot, "liquid");
-  const investments = totalForType(snapshot, "investment");
-  const invested = investmentMoneyIn(snapshot);
-  const investmentGain = snapshot.accounts.filter((account) => account.type === "investment" && !account.deletedAt)
-    .reduce((total, account) => total + (investmentSummary(snapshot, account).unrealizedMyr ?? 0), 0);
+  const { amount: cash, complete: cashComplete } = totalForTypeResult(snapshot, "liquid");
+  const holdings = snapshot.accounts.filter((account) => account.type === "investment" && !account.deletedAt).map((account) => {
+    const { invested, investedMyr, unrealized, unrealizedMyr } = investmentSummary(snapshot, account);
+    return {
+      id: account.id,
+      name: account.name,
+      color: account.color,
+      currentValue: accountTotalMyr(snapshot, account),
+      investedMyr,
+      unrealizedMyr,
+      returnRate: invested > 0 ? unrealized / invested : null,
+    };
+  });
+  const investments = holdings.reduce((sum, item) => sum + (item.currentValue ?? 0), 0);
+  const invested = holdings.reduce((sum, item) => sum + item.investedMyr, 0);
+  const investmentGain = holdings.reduce((sum, item) => sum + (item.unrealizedMyr ?? 0), 0);
+  const investmentReturn = invested > 0 && holdings.every((item) => item.unrealizedMyr !== null)
+    ? investmentGain / invested
+    : null;
   const total = cash + investments;
-  const totalsComplete = totalForTypeResult(snapshot, "liquid").complete && totalForTypeResult(snapshot, "investment").complete;
+  const totalsComplete = cashComplete && holdings.every((item) => item.currentValue !== null);
   const monthly = monthTotals(snapshot, month);
   const transactions = reportingTransactions(snapshot);
   const recent = [...transactions].sort((a, b) => `${b.date}|${b.createdAt}`.localeCompare(`${a.date}|${a.createdAt}`)).slice(0, 5);
@@ -164,19 +198,27 @@ export function DashboardView({ snapshot, month, onMonthChange, onNavigateAccoun
         </Card>
       </div>
 
-      {snapshot.accounts.some((account) => account.type === "investment" && !account.deletedAt) && <section>
+      {holdings.length > 0 && <section>
         <div className="section-title"><div><h2>Investment performance</h2></div></div>
-        <Card className="investment-overview">
-          <div className="investment-summary-metrics">
-            <div><span>Money invested</span><strong className="money">{formatMoney(invested, currency)}</strong></div>
-            <div><span>Current value</span><strong className="money">{formatMoney(investments, currency)}</strong></div>
-            <div><span>Unrealized gain / loss</span><strong className={`money ${gainTone(investmentGain)}`}>{formatMoney(investmentGain, currency)}</strong></div>
-          </div>
-          <div className="investment-account-list">{snapshot.accounts.filter((account) => account.type === "investment" && !account.deletedAt).map((account) => {
-            const currentValue = accountTotalMyr(snapshot, account); const summary = investmentSummary(snapshot, account); const moneyIn = summary.investedMyr; const gain = summary.unrealizedMyr;
-            return <button type="button" key={account.id} onClick={() => onOpenAccount(account.id)}><span><strong>{account.name}</strong><small>{formatMoney(moneyIn, currency)} invested</small></span><span><strong className="money">{currentValue === null ? "MYR unavailable" : formatMoney(currentValue, currency)}</strong><small className={gainTone(gain)}>{gain === null ? "MYR unavailable" : gain === 0 ? "-" : `${gain > 0 ? "+" : ""}${formatMoney(gain, currency)}`}</small></span><ChevronRight size={16} /></button>;
-          })}</div>
-        </Card>
+        <div className="investment-grid">
+          <Card className="investment-overview">
+            <div className="investment-summary-metrics">
+              <div><span>Money invested</span><strong className="money">{formatMoney(invested, currency)}</strong></div>
+              <div><span>Current value</span><strong className="money">{formatMoney(investments, currency)}</strong></div>
+              <div><span>Unrealized gain / loss</span><UnrealizedGain amount={investmentGain} rate={investmentReturn} currency={currency} /></div>
+            </div>
+            <div className="investment-account-list">
+              {holdings.map(({ id, name, currentValue, investedMyr, unrealizedMyr, returnRate }) => (
+                <button type="button" className="investment-account-row" key={id} onClick={() => onOpenAccount(id)}>
+                  <span><strong>{name}</strong><small>{formatMoney(investedMyr, currency)} invested</small></span>
+                  <strong className="money">{currentValue === null ? "MYR unavailable" : formatMoney(currentValue, currency)}</strong>
+                  <UnrealizedGain amount={unrealizedMyr} rate={returnRate} currency={currency} />
+                </button>
+              ))}
+            </div>
+          </Card>
+          <PortfolioAllocation holdings={holdings} currency={currency} onOpenAccount={onOpenAccount} />
+        </div>
       </section>}
 
       <Dialog open={categoriesOpen} onOpenChange={setCategoriesOpen} title="Manage categories" description="Create and organize income and expense categories without opening a transaction." width="lg" footer={<Button onClick={() => setCategoriesOpen(false)}>Done</Button>}><CategoryManager snapshot={snapshot} onCreate={onCreateCategory} onRename={onRenameCategory} onArchive={onArchiveCategory} onDelete={onDeleteCategory} /></Dialog>
