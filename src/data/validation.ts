@@ -1,10 +1,12 @@
 import { familyUsageCategory } from "./tng";
+import { accountInvestmentHoldings, EXISTING_HOLDING_ID, selectableInvestmentHoldings } from "./investment-holdings";
 import {
   ACCOUNT_TYPES,
   ACCOUNT_COLORS,
+  BACKUP_VERSION,
   DEFAULT_EXPENSE_CATEGORIES,
   TRANSACTION_KINDS,
-  type AccountInput,
+  type Account, type AccountInput,
   type CurrencyDefinition,
   type Category,
   type CategoryInput,
@@ -40,6 +42,45 @@ export function validateAccount(input: AccountInput): void {
     if (!Number.isSafeInteger(item.openingBalance) || item.openingBalance < 0) throw new Error("Opening balances must be zero or more.");
     if (!Number.isSafeInteger(item.currentRate) || item.currentRate <= 0 || (item.currencyCode === "MYR" && item.currentRate !== 100)) throw new Error("Enter a valid conversion rate for every currency.");
   }
+  if (input.investmentHoldings !== undefined) {
+    const holdings = input.investmentHoldings;
+    if (input.type !== "investment" || !Array.isArray(holdings) || balances.length !== 1) {
+      throw new Error("Holdings must belong to an investment account in its account currency.");
+    }
+    const ids = new Set<string>();
+    const names = new Set<string>();
+    for (const holding of holdings) {
+      const name = typeof holding?.name === "string" ? holding.name.trim() : "";
+      if (!name || name.length > 80 || typeof holding.id !== "string" || !holding.id.trim() || ids.has(holding.id)
+          || (!holding.archivedAt && names.has(name.toLocaleLowerCase()))) {
+        throw new Error("Enter a unique name for each holding (up to 80 characters).");
+      }
+      if (!Number.isSafeInteger(holding.openingBalance) || holding.openingBalance < 0) throw new Error("Initial amounts invested must be zero or more.");
+      if (holding.archivedAt !== undefined && (typeof holding.archivedAt !== "string" || !Number.isFinite(Date.parse(holding.archivedAt)))) {
+        throw new Error("This holding has an invalid removal date.");
+      }
+      ids.add(holding.id);
+      if (!holding.archivedAt) names.add(name.toLocaleLowerCase());
+    }
+    if (holdings.reduce((sum, holding) => sum + (holding.archivedAt ? 0 : holding.openingBalance), 0) !== input.openingBalance
+        || balances[0].openingBalance !== input.openingBalance) throw new Error("The holdings must add up to the account's initial amount invested.");
+  }
+}
+
+export function validateInvestmentHolding(account: Account | undefined, id: string | null | undefined, scope: "all" | "active" = "all", original?: FinanceTransaction): void {
+  if (account?.type !== "investment" && id == null) return;
+  const holdings = account?.type === "investment"
+    ? scope === "active" ? selectableInvestmentHoldings(account, original) : accountInvestmentHoldings(account)
+    : [];
+  if (!holdings.some((holding) => holding.id === (id ?? EXISTING_HOLDING_ID))) throw new Error("Choose a holding in this investment account.");
+}
+
+export function validateTransactionHolding(input: TransactionInput, source: Account | undefined, destination: Account | undefined, scope: "all" | "active" = "all", original?: FinanceTransaction): void {
+  if (input.investmentHoldingId != null && (input.kind !== "transfer" || (source?.type === "investment") === (destination?.type === "investment"))) {
+    throw new Error("Holding movements must transfer between an investment account and liquid cash.");
+  }
+  if (source?.type === "investment") validateInvestmentHolding(source, input.investmentHoldingId, scope, original);
+  if (destination?.type === "investment") validateInvestmentHolding(destination, input.investmentHoldingId, scope, original);
 }
 
 export function validateCurrency(input: Pick<CurrencyDefinition, "code" | "name" | "symbol">): void {
@@ -203,7 +244,7 @@ export function upgradeBackup(value: unknown): unknown {
     }));
     candidate.version = 8;
   }
-  if (candidate.version === 8) candidate.version = 9;
+  if (candidate.version === 8 || candidate.version === 9 || candidate.version === 10) candidate.version = BACKUP_VERSION;
   return candidate;
 }
 
@@ -211,7 +252,7 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
   const upgraded = upgradeBackup(value);
   if (!upgraded || typeof upgraded !== "object") throw new Error("This file is not a Qian backup.");
   const backup = upgraded as QianBackup;
-  if (backup.format !== "qian-backup" || backup.version !== 9 || !backup.data) {
+  if (backup.format !== "qian-backup" || backup.version !== BACKUP_VERSION || !backup.data) {
     throw new Error("This backup format is not supported.");
   }
   const data = backup.data as Snapshot;
@@ -270,6 +311,7 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
     validateTransaction(transaction, accountIds);
     const source = data.accounts.find((item) => item.id === transaction.accountId);
     const destination = data.accounts.find((item) => item.id === transaction.destinationAccountId);
+    validateTransactionHolding(transaction, source, destination);
     if (!source?.currencyBalances.some((item) => item.currencyCode === transaction.currencyCode)
         || (destination && !destination.currencyBalances.some((item) => item.currencyCode === transaction.destinationCurrencyCode))) throw new Error("The backup transaction uses a currency unavailable on its account.");
     if (transaction.myrAmount !== toMyr(transaction.amount, transaction.rate)) throw new Error("The backup has an invalid MYR transaction amount.");
@@ -307,6 +349,7 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
           || collection.receivedMyrAmount !== toMyr(collection.receivedAmount!, receiving.currencyBalances.find((item) => item.currencyCode === collection.receivedCurrencyCode)?.currentRate ?? null)) {
         throw new Error("The backup has an invalid reimbursement conversion.");
       }
+      validateInvestmentHolding(receiving, undefined);
     }
   }
   for (const transaction of data.transactions.filter((item) => item.kind === "expense")) {
@@ -316,6 +359,7 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
   for (const valuation of data.valuations) {
     if (!valuation.id || valuationIds.has(valuation.id)) throw new Error("The backup contains duplicate valuation IDs.");
     validateValuation(valuation, accountIds);
+    validateInvestmentHolding(data.accounts.find((account) => account.id === valuation.accountId), valuation.investmentHoldingId);
     if (typeof valuation.createdAt !== "string") throw new Error("The backup has invalid valuation timestamps.");
     valuationIds.add(valuation.id);
   }

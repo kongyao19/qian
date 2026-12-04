@@ -3,6 +3,7 @@ import { accountBalance, accountActivity, investmentMoneyIn, investmentSource, i
 import { defaultCurrencies, toMyr } from "./currency";
 import { continueWithoutPassword } from "./auth";
 import { createBackup, parseBackup } from "./backup";
+import { accountInvestmentHoldings, EXISTING_HOLDING_ID } from "./investment-holdings";
 import { BrowserStore } from "./store";
 import type { Account, FinanceTransaction, Snapshot, TransactionInput, Valuation } from "./types";
 
@@ -34,6 +35,41 @@ function expectState(snapshot: Snapshot, expected: number[]) {
 }
 
 export async function verifyInvestments() {
+  const holdings = scenario();
+  holdings.accounts[0].investmentHoldings = [
+    { id: "equity", name: "Equity", openingBalance: 60_000 },
+    { id: "bonds", name: "Bonds", openingBalance: 40_000 },
+  ];
+  const equityValue = value(holdings, 80_000);
+  equityValue.investmentHoldingId = "equity";
+  assert.deepEqual(valuationChange(holdings, holdings.accounts[0], equityValue), { previous: 100_000, change: 20_000 });
+  value(holdings, 35_000).investmentHoldingId = "bonds";
+  const bondWithdrawal = movement(holdings, 10_000);
+  bondWithdrawal.investmentHoldingId = "bonds";
+  expectState(holdings, [105_000, 90_000, 0, 15_000]);
+  assert.deepEqual(summary(holdings).holdings.map(({ balance }) => balance), [80_000, 25_000]);
+  assert.deepEqual(summary(holdings).withdrawals.get(bondWithdrawal.id)?.map(({ kind }) => kind), ["transfer"], "withdrawing from bonds does not realize equity gains");
+  bondWithdrawal.amount = 36_000;
+  assert.throws(() => validateInvestmentHistory(holdings), /exceeds the available value/);
+  bondWithdrawal.amount = 10_000;
+  expectState(parseBackup(JSON.stringify(createBackup(holdings))).data, [105_000, 90_000, 0, 15_000]);
+  expectState(parseBackup(JSON.stringify({ ...createBackup(holdings), version: 10 })).data, [105_000, 90_000, 0, 15_000]);
+  const invalidHoldingBackup = createBackup(holdings);
+  invalidHoldingBackup.data.valuations[0].investmentHoldingId = "unknown";
+  assert.throws(() => parseBackup(JSON.stringify(invalidHoldingBackup)), /choose a holding/i);
+
+  const legacy = scenario();
+  value(legacy, 120_000);
+  movement(legacy, 10_000);
+  const legacyBackup = parseBackup(JSON.stringify({ ...createBackup(legacy), version: 9 })).data;
+  expectState(legacyBackup, [110_000, 100_000, 10_000, 10_000]);
+  legacyBackup.accounts[0].investmentHoldings = [
+    ...accountInvestmentHoldings(legacyBackup.accounts[0]),
+    { id: "new", name: "New fund", openingBalance: 0 },
+  ];
+  expectState(legacyBackup, [110_000, 100_000, 10_000, 10_000]);
+  assert.deepEqual(summary(legacyBackup).holdings.map(({ id, balance }) => [id, balance]), [[EXISTING_HOLDING_ID, 110_000], ["new", 0]]);
+
   const profit = scenario(); const firstValue = value(profit, 120_000);
   movement(profit, 10_000);
   expectState(profit, [110_000, 100_000, 10_000, 10_000]);
@@ -42,10 +78,14 @@ export async function verifyInvestments() {
   assert.deepEqual(summary(profit).withdrawals.get(mixed.id)?.map((item) => [item.kind, item.amount]), [["income", 10_000], ["transfer", 10_000]]);
   const gainEntry = summary(profit).withdrawals.get(mixed.id)![0];
   assert.equal(gainEntry.category, "Investment");
-  assert.equal(gainEntry.description, null, "blank withdrawal notes remain blank in gain entries");
-  assert.equal(summary(profit).withdrawals.get(mixed.id)![1].description, null, "principal notes stay unchanged");
+  const splitNotes = () => summary(profit).withdrawals.get(mixed.id)!.map((item) => item.description);
+  assert.deepEqual(splitNotes(), ["Investment gain", null], "only the gain gets a default description");
+  assert.equal(mixed.description, null, "the default is not saved to the withdrawal");
+  mixed.description = "Investment gain";
+  assert.deepEqual(splitNotes(), ["Investment gain", null], "the old default no longer labels the principal transfer");
+  assert.equal(mixed.description, "Investment gain", "legacy notes stay in the saved transaction");
   mixed.description = "Quarterly withdrawal";
-  assert.equal(summary(profit).withdrawals.get(mixed.id)![0].description, "Quarterly withdrawal", "custom withdrawal notes take precedence");
+  assert.deepEqual(splitNotes(), ["Quarterly withdrawal", "Quarterly withdrawal"], "custom withdrawal notes take precedence");
   mixed.description = null;
   assert.equal(monthTotals(profit, "2026-01").income, 20_000);
   assert.equal(monthTotals(profit, "2026-01").expenses, 0);

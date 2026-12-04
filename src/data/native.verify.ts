@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getStore } from "./store";
 import { setupPassword, initializeAppLock, unlockApp, changePassword, hasAppPassword, continueWithoutPassword } from "./auth";
 import { serializeBackup } from "./backup";
-import { balancesByAccount, investmentSummary, reportingTransactions } from "./calculations";
+import { accountActivity, balancesByAccount, investmentSummary, reportingTransactions, valuationChange } from "./calculations";
 
 assert.equal(await initializeAppLock(), false);
 await setupPassword("native test password");
@@ -86,4 +86,71 @@ await invoke("test_reopen"); await continueWithoutPassword();
 assert.deepEqual(await store.getSnapshot(), managed, "desktop stores investment category links and archive state");
 await store.restoreBackupFile(await serializeBackup(managed, null));
 assert.deepEqual(reportingTransactions(await store.getSnapshot()), reportingTransactions(managed), "desktop backup restore retains managed investment categories");
+const broker = await store.createAccount({
+  name: "Broker", type: "investment", color: "#166534", openingBalance: 3000,
+  investmentHoldings: [{ id: "equity", name: "Equity", openingBalance: 2000 }, { id: "bonds", name: "Bonds", openingBalance: 1000 }],
+});
+const equityValuation = await store.createValuation({ accountId: broker.id, investmentHoldingId: "equity", value: 2500, date: "2026-09-02", note: null });
+const cashBeforeContribution = balancesByAccount(await store.getSnapshot())[investmentCash.id];
+const contribution = {
+  ...input, accountId: investmentCash.id, destinationAccountId: broker.id, investmentHoldingId: "bonds", amount: 500, date: "2026-09-03",
+};
+await store.createTransaction(contribution);
+await store.createValuation({ accountId: broker.id, investmentHoldingId: "bonds", value: 1700, date: "2026-09-04", note: null });
+await store.createTransaction({ ...contribution, accountId: broker.id, destinationAccountId: investmentCash.id, amount: 200, date: "2026-09-05" });
+const editedBroker = await store.updateAccount(broker.id, {
+  ...broker,
+  openingBalance: 3750,
+  currencyBalances: broker.currencyBalances.map((currency) => ({ ...currency, openingBalance: 3750 })),
+  investmentHoldings: [...broker.investmentHoldings!, { id: "reserve", name: "Reserve", openingBalance: 750 }],
+});
+const withHoldings = await store.getSnapshot();
+assert.deepEqual(investmentSummary(withHoldings, editedBroker).holdings.map(({ balance }) => balance), [2500, 1500, 750]);
+assert.equal(balancesByAccount(withHoldings)[broker.id], 4750);
+assert.equal(withHoldings.transactions.filter((item) => item.destinationAccountId === broker.id).length, 1, "adding an opening amount does not create a cash movement");
+assert.equal(balancesByAccount(withHoldings)[investmentCash.id], cashBeforeContribution - 300);
+await invoke("test_reopen"); await continueWithoutPassword();
+assert.deepEqual(await store.getSnapshot(), withHoldings, "desktop persists holding names, contributions and valuations");
+await store.restoreBackupFile(await serializeBackup(withHoldings, null));
+assert.deepEqual(await store.getSnapshot(), withHoldings, "desktop backup restores holding details and account ledger");
+await store.deleteInvestmentHolding(broker.id, "bonds");
+const afterBondRemoval = await store.getSnapshot();
+const remaining = afterBondRemoval.accounts.find((item) => item.id === broker.id)!;
+assert.deepEqual(afterBondRemoval.transactions, withHoldings.transactions, "removal keeps the original transfers");
+assert.deepEqual(afterBondRemoval.valuations, withHoldings.valuations);
+assert.deepEqual(accountActivity(afterBondRemoval, broker.id).filter((item) => item.type === "valuation").map((item) => item.item.id), [equityValuation.id]);
+assert.deepEqual(reportingTransactions(afterBondRemoval), reportingTransactions(withHoldings), "removal preserves realized gain and loss history");
+assert.deepEqual(balancesByAccount(afterBondRemoval), { ...balancesByAccount(withHoldings), [broker.id]: 3250 });
+assert.deepEqual(investmentSummary(afterBondRemoval, remaining).holdings.map(({ id }) => id), ["equity", "reserve"]);
+assert.deepEqual(valuationChange(afterBondRemoval, remaining, equityValuation), valuationChange(withHoldings, editedBroker, equityValuation));
+await assert.rejects(() => store.createTransaction(contribution), /choose a holding/i);
+await assert.rejects(() => store.createValuation({ ...equityValuation, investmentHoldingId: "bonds" }), /choose a holding/i);
+const laterValuation = await store.createValuation({ ...equityValuation, value: 2600, date: "2026-09-06" });
+assert.deepEqual(valuationChange(await store.getSnapshot(), remaining, laterValuation), { previous: 3250, change: 100 });
+
+await store.updateAccount(broker.id, {
+  ...remaining,
+  openingBalance: 750,
+  currencyBalances: remaining.currencyBalances.map((currency) => ({ ...currency, openingBalance: 750 })),
+  investmentHoldings: remaining.investmentHoldings!.filter((holding) => holding.id !== "equity"),
+});
+assert.ok((await store.getSnapshot()).valuations.some((item) => item.id === equityValuation.id), "removal through Edit details keeps former valuations");
+await store.deleteInvestmentHolding(broker.id, "reserve");
+const afterDeletion = await store.getSnapshot();
+assert.equal(balancesByAccount(afterDeletion)[broker.id], 0);
+assert.deepEqual(investmentSummary(afterDeletion, afterDeletion.accounts.find((item) => item.id === broker.id)!).holdings, []);
+assert.deepEqual(afterDeletion.transactions, withHoldings.transactions);
+assert.equal(balancesByAccount(afterDeletion)[investmentCash.id], cashBeforeContribution - 300);
+await invoke("test_reopen"); await continueWithoutPassword();
+assert.deepEqual(await store.getSnapshot(), afterDeletion, "desktop retains deleted holding state on reopen");
+await store.restoreBackupFile(await serializeBackup(afterDeletion, null));
+assert.deepEqual(await store.getSnapshot(), afterDeletion, "desktop backup retains removed holding history");
+const newHolding = await store.createInvestmentHolding(broker.id, "New position");
+assert.equal(newHolding.openingBalance, 0);
+await assert.rejects(() => store.createInvestmentHolding(broker.id, "new position"), /unique name/);
+const withNewHolding = await store.getSnapshot();
+assert.deepEqual(withNewHolding.transactions, afterDeletion.transactions);
+assert.deepEqual(withNewHolding.valuations, afterDeletion.valuations);
+assert.deepEqual(balancesByAccount(withNewHolding), balancesByAccount(afterDeletion));
+assert.deepEqual(investmentSummary(withNewHolding, withNewHolding.accounts.find((item) => item.id === broker.id)!).holdings.map(({ name }) => name), ["New position"]);
 console.log("Native integration passed: real schema, encrypted persistence, investment withdrawals, reopening, password changes, backup restore, and reset.");

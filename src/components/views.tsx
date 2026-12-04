@@ -36,29 +36,8 @@ import { Button, Card, Dialog, Field, Input } from "./ui";
 import { FortuneIcon, InvestmentIcon, LiquidCashIcon, MonthPicker, ProsperitySeal, YuanbaoIcon } from "./prosperity";
 import { SpendingDonut, type SpendingCategoryDatum } from "./spending-donut";
 import { PortfolioAllocation } from "./portfolio-allocation";
-
-function gainTone(amount: number | null): string {
-  return amount === null || amount === 0 ? "" : amount < 0 ? "negative" : "positive";
-}
-
-const investmentReturnFormat = new Intl.NumberFormat(undefined, {
-  style: "percent",
-  signDisplay: "exceptZero",
-  useGrouping: false,
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-function UnrealizedGain({ amount, rate, currency }: { amount: number | null; rate: number | null; currency: string }) {
-  return (
-    <strong className={`money ${gainTone(amount)}`}>
-      {amount === null ? "MYR unavailable" : `${amount > 0 ? "+" : ""}${formatMoney(amount, currency)}`}
-      <span className="investment-gain-rate" title={rate === null ? "Unrealized return unavailable" : "Unrealized return on money invested"}>
-        {rate === null ? "—" : investmentReturnFormat.format(rate)}
-      </span>
-    </strong>
-  );
-}
+import { InvestmentHoldings } from "./investment-holdings";
+import { gainTone, InvestmentReturn, UnrealizedGain } from "./investment-gain";
 
 const accountLabels: Record<AccountType, string> = {
   liquid: "Liquid cash",
@@ -192,7 +171,7 @@ export function DashboardView({ snapshot, month, onMonthChange, onNavigateAccoun
         </Card>
 
         <Card className="panel transaction-dashboard-card">
-          <div className="panel-header recent-header"><div><h2>Recent transactions</h2></div><div className="recent-actions"><Button className="recent-view" variant="secondary" size="sm" onClick={onNavigateAllTransactions}>All transactions <ChevronRight size={14} /></Button>{snapshot.accounts.some((account) => !account.deletedAt) && <Button className="recent-add" size="icon" onClick={onAddTransaction} aria-label="Add transaction" title="Add transaction"><Plus size={17} /></Button>}</div></div>
+          <div className="panel-header recent-header"><div><h2>Recent transactions</h2></div><div className="recent-actions"><Button className="recent-view" variant="secondary" size="sm" onClick={onNavigateAllTransactions}>All transactions <ChevronRight size={14} /></Button>{snapshot.accounts.some((account) => !account.deletedAt) && <Button className="panel-add" size="icon" onClick={onAddTransaction} aria-label="Add transaction" title="Add transaction"><Plus size={17} /></Button>}</div></div>
           {recent.length ? <div className="transaction-list">{recent.map((item) => <TransactionRow key={item.id} transaction={item} currency={currency} accounts={accountMap} collections={snapshot.expenseCollections} onClick={() => onEditTransaction(item)} />)}</div>
             : <EmptyState title="No transactions yet" body="Your newest income, expenses and transfers will show up here." action={snapshot.accounts.some((account) => !account.deletedAt) && <Button variant="secondary" size="sm" onClick={onAddTransaction}><Plus size={15} /> Add transaction</Button>} />}
         </Card>
@@ -458,8 +437,8 @@ export function AccountsView({ snapshot, filter, onFilter, onOpenAccount, onOpen
   );
 }
 
-export function AccountDetailView({ snapshot, account, onBack, onEdit, onUpdateValue, onAddTransaction, onEditTransaction, onDeleteValuation }: {
-  snapshot: Snapshot; account: Account; onBack: () => void; onEdit: () => void; onUpdateValue: () => void; onAddTransaction: () => void;
+export function AccountDetailView({ snapshot, account, onBack, onEdit, onAddHolding, onUpdateValue, onAddTransaction, onEditTransaction, onDeleteValuation }: {
+  snapshot: Snapshot; account: Account; onBack: () => void; onEdit: () => void; onAddHolding: () => void; onUpdateValue: (holdingId?: string) => void; onAddTransaction: () => void;
   onEditTransaction: (item: FinanceTransaction) => void; onDeleteValuation: (item: Valuation) => void;
 }) {
   const [currencyFilter, setCurrencyFilter] = useState<{ accountId: string; codes: string[] }>({ accountId: account.id, codes: [] });
@@ -479,8 +458,10 @@ export function AccountDetailView({ snapshot, account, onBack, onEdit, onUpdateV
   const accounts = Object.fromEntries(snapshot.accounts.map((item) => [item.id, item]));
   const isInvestment = account.type === "investment";
   const investment = isInvestment ? investmentSummary(snapshot, account) : null;
+  const hasNoHoldings = investment?.holdings.length === 0;
   const moneyIn = investment?.investedMyr ?? 0;
   const nativeMoneyIn = investment?.invested ?? 0;
+  const unrealized = investment?.unrealized ?? 0;
   const openedAt = visibleHoldings.reduce((sum, item) => sum + (aggregate ? toMyr(item.openingBalance, item.currentRate) ?? 0 : item.openingBalance), 0);
   const openedAtMyr = visibleHoldings.reduce((sum, item) => sum + (toMyr(item.openingBalance, item.currentRate) ?? 0), 0);
   let liquidIn = 0; let liquidOut = 0; let liquidInMyr = 0; let liquidOutMyr = 0;
@@ -500,20 +481,31 @@ export function AccountDetailView({ snapshot, account, onBack, onEdit, onUpdateV
   return (
     <div className="page-stack">
       <button className="back-link" onClick={onBack}><ArrowLeft size={16} /> All accounts</button>
-      <div className="account-hero" style={{ backgroundColor: account.color, borderColor: account.color, color: accountTextColor(account.color) }}><div><span className="type-pill">{accountLabels[account.type]} · {holdings.map((item) => item.currencyCode).join(" / ")}</span><h1>{account.name}</h1><p>{isInvestment ? "Current market value" : "Current balance"}</p><strong className="money hero-balance">{holdings.length > 1 ? myrBalance === null ? "MYR unavailable" : formatNativeMoney(myrBalance, "MYR") : formatNativeMoney(balance, account.currencyCode)}</strong>{holdings.length > 1 ? <div className="currency-summary-list">{holdings.map((item) => <div key={item.currencyCode} className="currency-summary-row"><strong className="money text-sm">{formatNativeMoney(currencyBalances[item.currencyCode] || 0, item.currencyCode)}</strong>{item.currencyCode !== "MYR" && <small>1 {item.currencyCode} = MYR {(item.currentRate / 100).toFixed(2)}</small>}</div>)}</div> : account.currencyCode !== "MYR" && <p>{myrBalance === null ? "MYR equivalent unavailable" : `${formatNativeMoney(myrBalance, "MYR")} · Rate ${((account.currentRate ?? 0) / 100).toFixed(2)}`}</p>}</div><div className="hero-actions"><Button variant="secondary" onClick={onEdit}><Pencil size={16} /> Edit details</Button>{isInvestment && <Button variant="secondary" onClick={onUpdateValue}><RefreshCw size={16} /> Update value</Button>}<Button onClick={onAddTransaction}><Plus size={16} /> {isInvestment ? "Invest / withdraw" : "Add transaction"}</Button></div></div>
+      <div className="account-hero" style={{ backgroundColor: account.color, borderColor: account.color, color: accountTextColor(account.color) }}><div><span className="type-pill">{accountLabels[account.type]} · {holdings.map((item) => item.currencyCode).join(" / ")}</span><h1>{account.name}</h1><p>{isInvestment ? "Current market value" : "Current balance"}</p><strong className="money hero-balance">{holdings.length > 1 ? myrBalance === null ? "MYR unavailable" : formatNativeMoney(myrBalance, "MYR") : formatNativeMoney(balance, account.currencyCode)}</strong>{holdings.length > 1 ? <div className="currency-summary-list">{holdings.map((item) => <div key={item.currencyCode} className="currency-summary-row"><strong className="money text-sm">{formatNativeMoney(currencyBalances[item.currencyCode] || 0, item.currencyCode)}</strong>{item.currencyCode !== "MYR" && <small>1 {item.currencyCode} = MYR {(item.currentRate / 100).toFixed(2)}</small>}</div>)}</div> : account.currencyCode !== "MYR" && <p>{myrBalance === null ? "MYR equivalent unavailable" : `${formatNativeMoney(myrBalance, "MYR")} · Rate ${((account.currentRate ?? 0) / 100).toFixed(2)}`}</p>}</div><div className="hero-actions"><Button variant="secondary" onClick={onEdit}><Pencil size={16} /> Edit details</Button>{isInvestment && <Button variant="secondary" onClick={() => onUpdateValue()} disabled={hasNoHoldings}><RefreshCw size={16} /> Update value</Button>}<Button onClick={onAddTransaction}><Plus size={16} /> {isInvestment ? "Invest / withdraw" : "Add transaction"}</Button></div></div>
 
       {isInvestment && holdings.length === 1
-        ? <div className="detail-metrics"><Card><span>Money invested</span><strong className="money">{metricValue(nativeMoneyIn, moneyIn)}</strong></Card><Card><span>Actual gain / loss</span><strong className="money">{metricValue(investment?.actual ?? 0, investment?.actualMyr ?? 0, true)}</strong></Card><Card><span>Unrealized gain / loss</span><strong className="money">{metricValue(investment?.unrealized ?? 0, investment?.unrealizedMyr ?? null, true)}</strong></Card></div>
+        ? <div className="detail-metrics">
+          <Card><span>Money invested</span><strong className="money">{metricValue(nativeMoneyIn, moneyIn)}</strong></Card>
+          <Card><span>Actual gain / loss</span><strong className="money">{metricValue(investment?.actual ?? 0, investment?.actualMyr ?? 0, true)}</strong></Card>
+          <Card>
+            <span>Unrealized gain / loss</span>
+            <strong className="money">
+              {metricValue(unrealized, investment?.unrealizedMyr ?? null, true)}
+              <InvestmentReturn rate={nativeMoneyIn > 0 ? unrealized / nativeMoneyIn : null} className={gainTone(unrealized)} />
+            </strong>
+          </Card>
+        </div>
         : <div className="detail-metrics"><Card><span>Opened at</span><strong className="money">{metricValue(openedAt, openedAtMyr)}</strong></Card><Card><span>Money in</span><strong className="money positive">{metricValue(liquidIn, liquidInMyr)}</strong></Card><Card><span>Money out</span><strong className="money negative">{metricValue(liquidOut, liquidOutMyr)}</strong></Card></div>}
       {holdings.length > 1 && <div>
         <p className="field-hint mb-2">Select currencies to filter the figures above and activity below.</p>
         <div className="detail-metrics">{holdings.map((item) => <button type="button" className={`card currency-balance-filter ${selectedCodes.includes(item.currencyCode) ? "active" : ""}`} aria-pressed={selectedCodes.includes(item.currencyCode)} key={item.currencyCode} onClick={() => setCurrencyFilter({ accountId: account.id, codes: selectedCodes.includes(item.currencyCode) ? selectedCodes.filter((code) => code !== item.currencyCode) : [...selectedCodes, item.currencyCode] })}><span>{item.currencyCode} balance</span><strong className="money">{formatNativeMoney(currencyBalances[item.currencyCode] || 0, item.currencyCode)}{item.currencyCode !== "MYR" && <small className="text-xs font-medium"> / {formatNativeMoney(toMyr(currencyBalances[item.currencyCode] || 0, item.currentRate) ?? 0, "MYR")}</small>}</strong></button>)}</div>
       </div>}
+      {investment && <InvestmentHoldings holdings={investment.holdings} currency={account.currencyCode} onAddHolding={onAddHolding} onUpdateValue={onUpdateValue} />}
       <Card className="panel"><div className="panel-header"><div><p className="eyebrow">Full ledger</p><h2>Account activity</h2></div></div>{activity.length ? <div className="transaction-list">{activity.map((event) => {
         if (event.type === "transaction") return <TransactionRow key={event.item.id} transaction={event.item} accounts={accounts} currency={snapshot.settings.currency} collections={snapshot.expenseCollections} perspectiveAccountId={account.id} onClick={() => onEditTransaction(event.item)} />;
         if (event.type === "collection") { const expense = snapshot.transactions.find((item) => item.id === event.item.transactionId); const receivedCode = event.item.receivedCurrencyCode || account.currencyCode; return <button key={`collection_${event.item.id}`} className="transaction-row" onClick={() => expense && onEditTransaction(expense)}><span className="transaction-icon income"><HandCoins size={18} strokeWidth={1.9} /></span><span className="transaction-copy"><strong>Collected from {event.item.personName}</strong><span>Expense reimbursement · {expense?.description || expense?.category || "Expense"}{receivedCode !== "MYR" && event.item.receivedMyrAmount !== null ? ` · ${formatNativeMoney(event.item.receivedMyrAmount, "MYR")}` : ""}</span></span><span className="transaction-date">{formatDate(event.item.collectedDate!)}</span><strong className="money transaction-amount positive">+{formatNativeMoney(event.item.receivedAmount ?? event.item.amount, receivedCode)}</strong><ChevronRight className="row-chevron" size={16} /></button>; }
         const { previous, change } = valuationChange(snapshot, account, event.item);
-        return <button key={event.item.id} className="transaction-row" onClick={() => onDeleteValuation(event.item)}><span className="transaction-icon valuation"><TrendingUp size={16} /></span><span className="transaction-copy"><strong>{event.item.note || "Valuation update"}</strong><span>{formatNativeMoney(previous, account.currencyCode)} &rarr; {formatNativeMoney(event.item.value, account.currencyCode)}</span></span><span className="transaction-date">{formatDate(event.item.date)}</span><strong className={`money transaction-amount ${gainTone(change)}`}>{change > 0 ? "+" : ""}{formatNativeMoney(change, account.currencyCode)}</strong><ChevronRight className="row-chevron" size={16} /></button>;
+        return <button key={event.item.id} className="transaction-row" onClick={() => onDeleteValuation(event.item)}><span className="transaction-icon valuation"><TrendingUp size={16} /></span><span className="transaction-copy"><strong>{event.item.note || "Valuation update"}</strong><span>{formatNativeMoney(previous, account.currencyCode)} &rarr; {formatNativeMoney(previous + change, account.currencyCode)}</span></span><span className="transaction-date">{formatDate(event.item.date)}</span><strong className={`money transaction-amount ${gainTone(change)}`}>{change > 0 ? "+" : ""}{formatNativeMoney(change, account.currencyCode)}</strong><ChevronRight className="row-chevron" size={16} /></button>;
       })}</div> : <EmptyState title={selectedCodes.length ? "No activity for selected currencies" : "No activity yet"} body={isInvestment ? "Investments, withdrawals and valuation updates will appear here." : "Income, expenses, transfers and collected reimbursements will appear here."} action={<Button variant="secondary" size="sm" onClick={onAddTransaction}><Plus size={15} /> {isInvestment ? "Invest or withdraw" : "Add transaction"}</Button>} />}</Card>
     </div>
   );

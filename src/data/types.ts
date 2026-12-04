@@ -110,10 +110,13 @@ export interface Account {
   currentRate: number | null;
   rateUpdatedAt: string | null;
   currencyBalances: AccountCurrency[];
+  investmentHoldings?: InvestmentHolding[];
   deletedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
+
+export type InvestmentHolding = { id: string; name: string; openingBalance: number; archivedAt?: string };
 
 export interface AccountCurrency {
   currencyCode: string;
@@ -142,6 +145,7 @@ export interface FinanceTransaction {
   destinationCurrencyCode: string | null;
   accountId: string;
   destinationAccountId: string | null;
+  investmentHoldingId?: string | null;
   category: string | null;
   date: string;
   effectiveAt: string | null;
@@ -174,6 +178,7 @@ export type ExpenseCollectionInput = Pick<ExpenseCollection, "personName" | "amo
 export interface Valuation {
   id: string;
   accountId: string;
+  investmentHoldingId?: string | null;
   value: number;
   date: string;
   note: string | null;
@@ -216,22 +221,24 @@ export interface Snapshot {
   settings: Settings;
 }
 
-export type AccountInput = Pick<Account, "name" | "type" | "openingBalance" | "color"> & Partial<Pick<Account, "currencyCode" | "currentRate" | "currencyBalances">>;
+export type AccountInput = Pick<Account, "name" | "type" | "openingBalance" | "color"> & Partial<Pick<Account, "currencyCode" | "currentRate" | "currencyBalances" | "investmentHoldings">>;
 export type CategoryInput = Pick<Category, "name" | "kind">;
 export type TransactionInput = Pick<
   FinanceTransaction,
-  "kind" | "amount" | "accountId" | "destinationAccountId" | "category" | "date" | "effectiveAt" | "description"
+  "kind" | "amount" | "accountId" | "destinationAccountId" | "investmentHoldingId" | "category" | "date" | "effectiveAt" | "description"
 > & { rate?: number | null; destinationAmount?: number | null; currencyCode?: string; destinationCurrencyCode?: string | null; collections?: ExpenseCollectionInput[] };
-export type ValuationInput = Pick<Valuation, "accountId" | "value" | "date" | "note">;
+export type ValuationInput = Pick<Valuation, "accountId" | "investmentHoldingId" | "value" | "date" | "note">;
 export type TngCheckpointInput = Pick<TngCheckpoint, "reportedBalance" | "effectiveAt">;
 export type TngSetupInput = {
   cardName: string;
   baseline: TngCheckpointInput;
 };
 
+export const BACKUP_VERSION = 11;
+
 export interface QianBackup {
   format: "qian-backup";
-  version: 9;
+  version: typeof BACKUP_VERSION;
   exportedAt: string;
   data: Snapshot;
 }
@@ -242,6 +249,8 @@ export interface DataStore {
   createAccount(input: AccountInput): Promise<Account>;
   updateAccount(id: string, input: AccountInput): Promise<Account>;
   deleteAccount(id: string): Promise<void>;
+  createInvestmentHolding(accountId: string, name: string): Promise<InvestmentHolding>;
+  deleteInvestmentHolding(accountId: string, holdingId: string): Promise<void>;
   updateAccountRate(id: string, rate: number): Promise<Account>;
   createCurrency(input: Pick<CurrencyDefinition, "code" | "name" | "symbol">): Promise<CurrencyDefinition>;
   updateCurrency(code: string, input: Pick<CurrencyDefinition, "code" | "name" | "symbol">): Promise<CurrencyDefinition>;

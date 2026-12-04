@@ -43,12 +43,16 @@ export function spendingChartColors(items: SpendingCategoryDatum[]): Map<string,
   const colors = new Map(items.map((item) => [item.category, stableCategoryColor(item.colorKey)]));
   const slices = items.filter((item) => item.amount > 0);
   slices.forEach((item, index) => {
-    const paletteIndex = index % spendingPalette.length;
-    // The last slice also borders the first slice on the ring.
-    const repeatsFirst = index > 0 && index === slices.length - 1 && paletteIndex === 0;
-    colors.set(item.category, spendingPalette[repeatsFirst ? 2 : paletteIndex]);
+    colors.set(item.category, donutSliceColor(index, slices.length));
   });
   return colors;
+}
+
+export function donutSliceColor(index: number, count: number): string {
+  const paletteIndex = index % spendingPalette.length;
+  // The last slice also borders the first slice on the ring.
+  const repeatsFirst = index > 0 && index === count - 1 && paletteIndex === 0;
+  return spendingPalette[repeatsFirst ? 2 : paletteIndex];
 }
 
 export function categoryPercentage(amount: number, total: number): number {

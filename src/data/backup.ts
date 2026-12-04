@@ -1,4 +1,4 @@
-import type { QianBackup, Snapshot } from "./types";
+import { BACKUP_VERSION, type QianBackup, type Snapshot } from "./types";
 import { validateBackup } from "./validation";
 
 const MAX_BACKUP_SIZE = 25 * 1024 * 1024;
@@ -123,7 +123,7 @@ export function createBackup(snapshot: Snapshot): QianBackup {
   if (!data.accounts.some((account) => account.id === data.settings.lastAccountId && !account.deletedAt)) data.settings.lastAccountId = null;
   return {
     format: "qian-backup",
-    version: 9,
+    version: BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
     data,
   };

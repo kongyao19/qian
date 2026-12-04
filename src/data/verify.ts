@@ -10,7 +10,7 @@ import { accountBalance, balancesByAccount, investmentMoneyIn, monthTotals } fro
 import { defaultCurrencies, toMyr } from "./currency";
 import { BrowserStore } from "./store";
 import { analyzeTng } from "./tng";
-import type { Account, FinanceTransaction, Snapshot, Valuation } from "./types";
+import { BACKUP_VERSION, type Account, type FinanceTransaction, type Snapshot, type Valuation } from "./types";
 import { validateTransaction } from "./validation";
 
 let checks = 0;
@@ -241,7 +241,7 @@ await restoreTarget.restore(createBackup(state));
 equal(await restoreTarget.getSnapshot(), state, "complete restore retains categories and TNG reconciliation data");
 const legacy = { format: "qianlai-backup", version: 1, exportedAt: createdAt, data: { accounts: [a], transactions: [transaction({ id: "old", kind: "expense", amount: 100, accountId: "a", date: "2026-01-01", category: "Others" })].map(({ effectiveAt: _e, systemManaged: _s, tngCheckpointId: _t, intervalStart: _i, intervalEnd: _n, ...item }) => item), valuations: [], settings: { currency: "MYR", lastAccountId: null } } };
 const migrated = parseBackup(JSON.stringify(legacy));
-equal(migrated.version, 9, "version 1 backup migrates non-destructively");
+equal(migrated.version, BACKUP_VERSION, "version 1 backup migrates non-destructively");
 equal(migrated.data.categories.find((item) => item.name === "Others")?.hidden, false, "historical generic category remains selectable");
 ok(!migrated.data.categories.some((item) => item.name === "Other"), "unused generic category is not seeded");
 const version3WithOther = { ...createBackup(state), version: 3, data: { ...state, accounts: state.accounts.map((item, index) => index === 0 ? { ...item, type: "other" } : item) } };

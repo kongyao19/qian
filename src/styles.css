@@ -146,8 +146,15 @@
   .investment-account-list button > span:first-child strong { @apply truncate; }
   .investment-account-list :where(small) { @apply mt-0.5 text-[10px] text-muted; }
   .investment-gain-rate { @apply mt-0.5 block text-[.85em] font-semibold leading-tight; }
+  .investment-holdings { container: holding-breakdown / inline-size; }
+  .investment-holdings .investment-account-row > strong:nth-child(2) { @apply text-[.8125rem]; }
+  .holding-row-name .portfolio-swatch { @apply mr-2 inline-block bg-line; }
+  .holding-chart .portfolio-chart { grid-template-columns: minmax(0, 1fr); }
+  .holding-chart .portfolio-chart .donut-area { @apply max-w-[230px]; }
+  .holding-draft { @apply grid grid-cols-[minmax(0,1fr)_minmax(0,.75fr)_auto] items-end gap-2; }
   .portfolio-allocation { @apply min-w-0 px-5 pb-4 pt-4; container-type: inline-size; }
-  .portfolio-allocation .panel-header { @apply mb-1; }
+  .portfolio-allocation .panel-header, .investment-holdings .panel-header { @apply mb-1; }
+  .investment-holdings .investment-overview .panel-header { @apply items-center; }
   .portfolio-chart { @apply grid items-center gap-4; }
   .portfolio-chart .donut-area { @apply max-w-[270px]; container-type: inline-size; }
   .portfolio-chart .donut-center { @apply inset-x-[22%]; }
@@ -182,7 +189,7 @@
   .recent-header { @apply items-center; }
   .recent-actions { @apply flex shrink-0 items-center gap-2; }
   .recent-view { @apply h-9 rounded-full border-0 bg-[#f8e7b8] px-3.5 text-[11px] text-[#e5c158] shadow-none hover:bg-[#f2dfa7] hover:text-gold-800; }
-  .recent-add { @apply h-9 w-9 rounded-full shadow-none; }
+  .panel-add { @apply h-9 w-9 shadow-none; }
   .panel-total { @apply pt-4 text-sm font-bold; }
   .spending-panel { @apply min-w-0; container-type: inline-size; }
   .spending-header { @apply items-center; }
@@ -240,7 +247,8 @@
   .transaction-row {
     @apply grid w-full grid-cols-[36px_minmax(0,1fr)_95px_auto_12px] items-center gap-3.5 px-3 py-3 text-left;
   }
-  :is(.investment-account-row, .transaction-row):hover:not(:disabled) {
+  :is(.investment-account-row, .transaction-row):hover:not(:disabled),
+  .investment-account-row.is-active:not(:disabled) {
     background: linear-gradient(90deg, rgba(255, 245, 218, 0.7), rgba(255, 252, 244, 0.9));
     transform: translateX(2px);
     box-shadow: 0 2px 8px rgba(160, 110, 20, 0.05);
@@ -368,6 +376,7 @@
   .detail-metrics .card { @apply flex flex-col gap-1 p-4; }
   .detail-metrics .card > span { @apply text-[10px] font-bold uppercase tracking-[.08em] text-muted; }
   .detail-metrics strong { @apply text-base font-extrabold; }
+  .detail-metrics .investment-gain-rate { @apply ml-3 mt-0 inline-block text-xs; }
   .currency-balance-filter { @apply cursor-pointer text-left transition-colors hover:border-gold-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500; }
   .currency-balance-filter.active { border-color: #b98b22; background: #fff0c4; box-shadow: inset 0 0 0 1px #b98b22; }
   .settings-width { @apply max-w-[1020px]; }
@@ -973,6 +982,9 @@
 }
 @container overview (min-width: 800px) {
   .investment-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
+}
+@container holding-breakdown (min-width: 680px) {
+  .investment-grid { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
 }
 @container (min-width: 380px) {
   .investment-summary-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
