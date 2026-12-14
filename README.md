@@ -19,7 +19,7 @@ Qian is a private, offline personal-finance desktop app for Windows. It tracks l
 - Complete, versioned JSON backup export and validated, transactional restore, including expense collections
 - Locally bundled Manrope font, Lucide icons, and application icons
 
-The installed desktop app stores `qian.vault` under `%LOCALAPPDATA%\com.qian.desktop`. SQLite operates in memory; only an encrypted database image is written to disk. Development uses the separate `development` subfolder, so testing cannot overwrite installed-app data.
+The installed desktop app stores `qian.vault` under `%LOCALAPPDATA%\com.qian.desktop`. SQLite operates in memory and the vault contains an encrypted database image. Debug builds use the `development` subfolder. A locally compiled release build uses the same vault as the installed app. Run release tests under a separate Windows profile with synthetic data.
 
 App password protection is optional and recommended. Local data is encrypted using Windows DPAPI for the current Windows user. With an app password, an Argon2-derived secret is also required to decrypt it; the secret is held only during the unlocked session. Removing the app password keeps Windows protection. Data and protection changes are saved atomically, and a second app instance cannot open the same data folder.
 
@@ -29,11 +29,13 @@ The vault is tied to your Windows account. Use exported JSON backups to move dat
 
 On the first Tauri development launch, Qian imports an existing repository `data/qian.db` (or the earlier filename) into the encrypted development vault. Close older Qian processes first. After schema validation and verification of the encrypted saved copy, it removes the original plaintext database and legacy password configuration. An interrupted migration can resume; if the original changes, both copies are retained and Qian reports the conflict. Before switching to the installed app, export a backup from development and restore it in the installed app.
 
-Encryption protects saved files, not an unlocked computer from malware or an administrator reading app memory. Windows disk encryption adds protection for paging files and remnants of older plaintext data. Keep regular password-protected backups; there is no recovery password or backdoor.
+Use a long, unique password. Someone with a protected backup can try password guesses offline. Without an app password, processes running under your Windows account can decrypt the vault. Malware running while Qian is unlocked can read or change data. There is no password recovery service.
+
+Reset and restore create a fresh database image. They cannot erase independent backups, previous file versions, paging files or disk remnants. Keep backups outside the project, in a private folder on an encrypted drive. A forced shutdown during a password-free export may leave a readable temporary file there. If Qian reports an external vault change, close it and check the saved files before continuing.
 
 ## Prerequisites (Windows)
 
-1. Install [Node.js](https://nodejs.org/) 20 or newer.
+1. Install a patched LTS release of [Node.js](https://nodejs.org/) such as 22 or 24.
 2. Install Rust with `winget install Rustlang.Rustup`, then open a new terminal and run `rustup default stable-msvc`.
 3. Install Visual Studio Build Tools 2022 with the **Desktop development with C++** workload and a Windows 10/11 SDK. One command is:
 
@@ -46,11 +48,11 @@ WebView2 is included with current Windows releases.
 ## Develop
 
 ```powershell
-npm install
+npm ci
 npm run tauri dev
 ```
 
-`npm run dev` opens a browser-only preview. Preview data is stored unencrypted in that browser's local storage; use the desktop app for encrypted local storage. Packaged and Tauri development builds use the encrypted SQLite vault.
+`npm run dev` starts a browser-only preview. Use synthetic data only. The browser stores preview records in plaintext and has limited storage. Packaged and Tauri development builds use the encrypted SQLite vault.
 
 ## Verify and build
 
@@ -73,14 +75,24 @@ The `*.verify.ts` files are regression tests, not runtime app code. Category nam
 
 ## Backup and restore
 
-Open **Backup** in the sidebar.
+Open **Settings** in the sidebar.
+
+The desktop app checks the export with the restore logic and builds a temporary in-memory database before offering Save As. A backup can contain up to 128 MiB of UTF-8 JSON. The encrypted file limit is 171 MiB to allow for authentication and base64 encoding. The resulting encrypted vault must fit its separate 128 MiB limit. Qian also bounds JSON nesting and item counts. Large operations need free memory and disk space. Older builds with a 25 MiB reader may require an upgrade to open larger files.
 
 - **Export backup** saves a `.json` file containing every currency, account rate, transaction conversion snapshot, valuation, category, TNG card, balance checkpoint, and setting. With app protection enabled, the backup is encrypted with the current password. Without protection, export goes straight to Save As and produces a readable, password-free file. The file picker labels this type `.qian`; the actual extension remains `.json`. Account counts exclude deleted accounts; only deleted records required by historical references are retained in the file.
 - **Choose backup file** validates its format, IDs, references, amount rules, account rules, and currency before showing a replacement confirmation.
-- Restore replaces the database in one transaction. If validation or saving fails, existing data remains intact.
+- Restore replaces the vault and its password protection together after validation. If validation or saving fails, existing data remains intact.
 - Protected backups require their export-time password and adopt it as the app password on restore. Password-free backups skip the password prompt and remove app protection on restore. Both require confirmation before replacing current data. Changing or removing app protection does not change existing backups.
 
-Keep backup files somewhere separate from this repository if they need to survive loss of the project folder. Anyone with a password-free backup can read its financial data. Keep protected backups’ export-time passwords safe too.
+Anyone with a password-free backup can read its financial data. Keep the passwords for older protected exports. Only import files you trust. A structurally valid backup can still contain incorrect amounts.
+
+## Source and distribution
+
+This is a portfolio project. All rights to the original source and artwork are reserved. No open-source licence is granted. Third-party components retain their own terms.
+
+- Keep real data, screenshots, signing files and local diagnostics outside the checkout. Files in `public/` are copied into the app. Check the staged diff and file list before committing, including renamed backups that ignore rules may miss.
+- The public Windows build has no signing identity. For a signed local build, set the Windows signing fields under `bundle.windows` in the ignored `src-tauri/tauri.windows.conf.json`. [Tauri merges the Windows override automatically](https://v2.tauri.app/reference/config/#platform-specific-configuration).
+- Before distributing binaries, review the bundled dependencies in both lockfiles and include required notices and licence texts. These include Manrope (SIL OFL 1.1), Lucide (ISC with Feather attribution), React (MIT) and the applicable native dependency licences. The font and icon packages include notices in `node_modules/@fontsource-variable/manrope/LICENSE` and `node_modules/lucide-react/LICENSE`.
 
 ## Architecture
 

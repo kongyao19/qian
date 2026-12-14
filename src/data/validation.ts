@@ -21,8 +21,16 @@ import {
 } from "./types";
 import { accountCurrency, defaultCurrencies, toMyr } from "./currency";
 
-const datePattern = /^\d{4}-\d{2}-\d{2}$/;
-const dateTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/;
+function validDate(value: string): boolean {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function validEffectiveDate(value: string): boolean {
+  return typeof value === "string" && validDate(value.slice(0, 10))
+    && (value.length === 10 || /^T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value.slice(10)));
+}
 
 export function validateAccount(input: AccountInput): void {
   if (!input.name.trim()) throw new Error("Account name is required.");
@@ -100,8 +108,8 @@ export function validateTransaction(input: TransactionInput, accountIds: Set<str
   if (!TRANSACTION_KINDS.includes(input.kind)) throw new Error("Choose a valid transaction type.");
   if (!Number.isSafeInteger(input.amount) || input.amount <= 0) throw new Error("Amount must be greater than zero.");
   if (!accountIds.has(input.accountId)) throw new Error("Choose a valid account.");
-  if (!datePattern.test(input.date)) throw new Error("Choose a valid date.");
-  if (input.effectiveAt !== null && !datePattern.test(input.effectiveAt) && !dateTimePattern.test(input.effectiveAt)) throw new Error("Choose a valid effective date and time.");
+  if (!validDate(input.date)) throw new Error("Choose a valid date.");
+  if (input.effectiveAt !== null && !validEffectiveDate(input.effectiveAt)) throw new Error("Choose a valid effective date and time.");
   if (input.effectiveAt && !input.effectiveAt.startsWith(input.date)) throw new Error("The reporting date must match the effective time.");
   if (input.kind === "transfer") {
     if (!input.destinationAccountId || !accountIds.has(input.destinationAccountId)) {
@@ -140,7 +148,7 @@ export function validateExpenseCollections(input: TransactionInput, collections:
     total += row.amount;
     if (!options.allowLegacy && row.collected && row.receivedCurrencyCode && row.receivedCurrencyCode !== currencyCode) throw new Error("Collections must use the same currency as the expense.");
     if (!options.allowLegacy && row.collected && row.receivedAmount != null && row.receivedAmount !== row.amount) throw new Error("The received amount must equal the collection amount.");
-    if (row.collected && (!row.receivingAccountId || !accountIds.has(row.receivingAccountId) || !row.collectedDate || !datePattern.test(row.collectedDate))) {
+    if (row.collected && (!row.receivingAccountId || !accountIds.has(row.receivingAccountId) || !row.collectedDate || !validDate(row.collectedDate))) {
       throw new Error("Choose a non-TNG receiving account with the expense currency and a valid collection date.");
     }
     if (!row.collected && (row.receivingAccountId !== null || row.collectedDate !== null)) throw new Error("An uncollected row cannot contain receipt details.");
@@ -151,14 +159,14 @@ export function validateExpenseCollections(input: TransactionInput, collections:
 export function validateValuation(input: ValuationInput, accountIds: Set<string>): void {
   if (!accountIds.has(input.accountId)) throw new Error("Choose a valid account.");
   if (!Number.isSafeInteger(input.value) || input.value < 0) throw new Error("Value must be zero or more.");
-  if (!datePattern.test(input.date)) throw new Error("Choose a valid date.");
+  if (!validDate(input.date)) throw new Error("Choose a valid date.");
 }
 
 export function validateTngCheckpoint(input: TngCheckpointInput): void {
   if (!Number.isSafeInteger(input.reportedBalance) || input.reportedBalance < 0) {
     throw new Error("Reported balance must be zero or more.");
   }
-  if (!datePattern.test(input.effectiveAt) && !dateTimePattern.test(input.effectiveAt)) throw new Error("Choose a valid date.");
+  if (!validEffectiveDate(input.effectiveAt)) throw new Error("Choose a valid date.");
 }
 
 function legacyCategory(id: string, name: string, kind: "expense" | "income", createdAt: string): Category {
@@ -167,6 +175,7 @@ function legacyCategory(id: string, name: string, kind: "expense" | "income", cr
 
 export function upgradeBackup(value: unknown): unknown {
   if (!value || typeof value !== "object") return value;
+  if ("format" in value && value.format === "qian-backup" && "version" in value && value.version === BACKUP_VERSION) return value;
   const candidate = structuredClone(value) as Record<string, any>;
   if (candidate.format === "qianlai-backup") candidate.format = "qian-backup";
   if (candidate.format !== "qian-backup" || !candidate.data) return candidate;
@@ -260,9 +269,20 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
       || !Array.isArray(data.expenseCollections) || !Array.isArray(data.categories) || !Array.isArray(data.tngCards) || !Array.isArray(data.tngCheckpoints)) {
     throw new Error("The backup is incomplete.");
   }
+  // Reject values SQLite would coerce to a different type on restore.
+  for (const rows of [data.accounts, data.categories, data.transactions, data.expenseCollections, data.valuations, data.tngCards, data.tngCheckpoints]) {
+    for (const row of rows) {
+      if (typeof row?.id !== "string" || !row.id || typeof row.createdAt !== "string"
+          || ("updatedAt" in row && typeof row.updatedAt !== "string")) throw new Error("The backup has invalid record metadata.");
+    }
+  }
   const accountIds = new Set<string>();
   const currencyCodes = new Set<string>();
   for (const currency of data.currencies) {
+    if (typeof currency.code !== "string" || typeof currency.builtIn !== "boolean" || typeof currency.archived !== "boolean"
+        || typeof currency.createdAt !== "string" || (currency.symbol != null && typeof currency.symbol !== "string")) {
+      throw new Error("The backup has invalid currency settings.");
+    }
     validateCurrency(currency);
     if (currencyCodes.has(currency.code.toLocaleLowerCase())) throw new Error("The backup contains duplicate currency codes.");
     currencyCodes.add(currency.code.toLocaleLowerCase());
@@ -272,6 +292,11 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
     if (!account.id || accountIds.has(account.id)) throw new Error("The backup contains duplicate account IDs.");
     if (typeof account.createdAt !== "string" || typeof account.updatedAt !== "string") throw new Error("The backup has invalid account timestamps.");
     if (account.deletedAt !== undefined && account.deletedAt !== null && typeof account.deletedAt !== "string") throw new Error("The backup has an invalid account deletion timestamp.");
+    if (!Array.isArray(account.currencyBalances) || !account.currencyBalances.length || typeof account.currencyCode !== "string"
+        || (account.rateUpdatedAt != null && typeof account.rateUpdatedAt !== "string")
+        || account.currencyBalances.some((item) => typeof item.currencyCode !== "string" || typeof item.rateUpdatedAt !== "string")) {
+      throw new Error("The backup has invalid currency settings.");
+    }
     validateAccount(account);
     if (!account.currencyBalances.every((item) => currencyCodes.has(item.currencyCode.toLocaleLowerCase()))) throw new Error("The backup account refers to a missing currency.");
     accountIds.add(account.id);
@@ -285,12 +310,15 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
     if (typeof category.hidden !== "boolean" || typeof category.createdAt !== "string") throw new Error("The backup has invalid category data.");
     categoryIds.add(category.id); categoryNames.add(key);
   }
+  const byAccount = new Map(data.accounts.map((account) => [account.id, account]));
+  const cardAccounts = new Set<string>();
   const cardIds = new Set<string>();
   for (const card of data.tngCards) {
-    const account = data.accounts.find((item) => item.id === card.accountId);
+    const account = byAccount.get(card.accountId);
     if (!card.id || cardIds.has(card.id) || !account || account.type !== "liquid") throw new Error("The backup has an invalid TNG card.");
-    if (data.tngCards.some((item) => item.id !== card.id && item.accountId === card.accountId)) throw new Error("A liquid account cannot belong to multiple TNG cards.");
+    if (cardAccounts.has(card.accountId)) throw new Error("A liquid account cannot belong to multiple TNG cards.");
     if (typeof card.createdAt !== "string" || typeof card.updatedAt !== "string") throw new Error("The backup has invalid TNG card timestamps.");
+    cardAccounts.add(card.accountId);
     cardIds.add(card.id);
   }
   const checkpointIds = new Set<string>();
@@ -308,14 +336,19 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
   const generatedCheckpoints = new Set<string>();
   for (const transaction of data.transactions) {
     if (!transaction.id || transactionIds.has(transaction.id)) throw new Error("The backup contains duplicate transaction IDs.");
+    if ([transaction.description, transaction.category, transaction.destinationAccountId, transaction.destinationCurrencyCode,
+      transaction.investmentHoldingId, transaction.tngCheckpointId, transaction.intervalStart, transaction.intervalEnd]
+      .some((field) => field != null && typeof field !== "string")) throw new Error("The backup has invalid transaction metadata.");
     validateTransaction(transaction, accountIds);
-    const source = data.accounts.find((item) => item.id === transaction.accountId);
-    const destination = data.accounts.find((item) => item.id === transaction.destinationAccountId);
+    const source = byAccount.get(transaction.accountId);
+    const destination = byAccount.get(transaction.destinationAccountId ?? "");
     validateTransactionHolding(transaction, source, destination);
     if (!source?.currencyBalances.some((item) => item.currencyCode === transaction.currencyCode)
         || (destination && !destination.currencyBalances.some((item) => item.currencyCode === transaction.destinationCurrencyCode))) throw new Error("The backup transaction uses a currency unavailable on its account.");
-    if (transaction.myrAmount !== toMyr(transaction.amount, transaction.rate)) throw new Error("The backup has an invalid MYR transaction amount.");
-    if (transaction.kind === "transfer" && (!Number.isSafeInteger(transaction.destinationMyrAmount) || (transaction.destinationMyrAmount ?? 0) <= 0)) throw new Error("The backup has an invalid destination amount.");
+    if (!Number.isSafeInteger(transaction.rate) || !Number.isSafeInteger(transaction.myrAmount)
+        || transaction.myrAmount !== toMyr(transaction.amount, transaction.rate)) throw new Error("The backup has an invalid MYR transaction amount.");
+    if (transaction.kind === "transfer" && (!Number.isSafeInteger(transaction.destinationAmount)
+        || !Number.isSafeInteger(transaction.destinationMyrAmount) || (transaction.destinationMyrAmount ?? 0) <= 0)) throw new Error("The backup has an invalid destination amount.");
     if (typeof transaction.systemManaged !== "boolean" || typeof transaction.createdAt !== "string" || typeof transaction.updatedAt !== "string") {
       throw new Error("The backup has invalid transaction metadata.");
     }
@@ -336,14 +369,19 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
     }
     transactionIds.add(transaction.id);
   }
+  const byTransaction = new Map(data.transactions.map((item) => [item.id, item]));
+  const receipts = new Map<string, ExpenseCollection[]>();
   const collectionIds = new Set<string>();
   for (const collection of data.expenseCollections as ExpenseCollection[]) {
-    const transaction = data.transactions.find((item) => item.id === collection.transactionId);
+    const transaction = byTransaction.get(collection.transactionId);
+    const rows = receipts.get(collection.transactionId) ?? [];
+    rows.push(collection);
+    receipts.set(collection.transactionId, rows);
     if (!collection.id || collectionIds.has(collection.id) || !transaction || transaction.kind !== "expense" || transaction.systemManaged) throw new Error("The backup has an invalid expense collection.");
     if (typeof collection.createdAt !== "string" || typeof collection.updatedAt !== "string" || typeof collection.collected !== "boolean") throw new Error("The backup has invalid collection metadata.");
     collectionIds.add(collection.id);
     if (collection.collected) {
-      const receiving = data.accounts.find((item) => item.id === collection.receivingAccountId);
+      const receiving = byAccount.get(collection.receivingAccountId ?? "");
       if (!receiving || !Number.isSafeInteger(collection.receivedAmount) || (collection.receivedAmount ?? 0) <= 0
           || !collection.receivedCurrencyCode || !receiving.currencyBalances.some((item) => item.currencyCode === collection.receivedCurrencyCode)
           || collection.receivedMyrAmount !== toMyr(collection.receivedAmount!, receiving.currencyBalances.find((item) => item.currencyCode === collection.receivedCurrencyCode)?.currentRate ?? null)) {
@@ -353,13 +391,14 @@ export function validateBackup(value: unknown, options: { allowLegacyCollections
     }
   }
   for (const transaction of data.transactions.filter((item) => item.kind === "expense")) {
-    validateExpenseCollections(transaction, data.expenseCollections.filter((item) => item.transactionId === transaction.id), data, { historical: true, allowLegacy: options.allowLegacyCollections });
+    validateExpenseCollections(transaction, receipts.get(transaction.id) ?? [], data, { historical: true, allowLegacy: options.allowLegacyCollections });
   }
   const valuationIds = new Set<string>();
   for (const valuation of data.valuations) {
     if (!valuation.id || valuationIds.has(valuation.id)) throw new Error("The backup contains duplicate valuation IDs.");
+    if (valuation.note != null && typeof valuation.note !== "string") throw new Error("The backup has invalid valuation data.");
     validateValuation(valuation, accountIds);
-    validateInvestmentHolding(data.accounts.find((account) => account.id === valuation.accountId), valuation.investmentHoldingId);
+    validateInvestmentHolding(byAccount.get(valuation.accountId), valuation.investmentHoldingId);
     if (typeof valuation.createdAt !== "string") throw new Error("The backup has invalid valuation timestamps.");
     valuationIds.add(valuation.id);
   }

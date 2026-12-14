@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { BrowserStore } from "./store";
 import { setupPassword } from "./auth";
 import { collectionReceivingAccounts, validateBackup } from "./validation";
-import { createBackup } from "./backup";
+import { createBackup, decryptBackup, parseBackup, serializeBackup } from "./backup";
 import type { ExpenseCollectionInput, TransactionInput } from "./types";
 
 const saved = new Map<string, string>();
@@ -64,6 +64,9 @@ legacy.data.expenseCollections[0].receivedMyrAmount = 200;
 saved.set("qian-browser-preview-v1", JSON.stringify(legacy));
 const reopened = new BrowserStore(); await reopened.initialize();
 assert.equal((await reopened.getSnapshot()).expenseCollections[0].receivedCurrencyCode, "MYR");
+const historical = await reopened.getSnapshot();
+assert.deepEqual(parseBackup(await serializeBackup(historical, null)).data, historical);
+assert.deepEqual((await decryptBackup(await serializeBackup(historical, "x"), "x")).data, historical);
 await reopened.createTransaction({ ...expense, collections: [] });
 assert.equal((await reopened.getSnapshot()).expenseCollections[0].receivedCurrencyCode, "MYR");
 await reopened.updateTransaction(transaction.id, { ...expense, accountId: foreign.id, collections: [{ ...row, receivingAccountId: multi.id }] });

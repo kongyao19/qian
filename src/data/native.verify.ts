@@ -7,7 +7,7 @@ import { accountActivity, balancesByAccount, investmentSummary, reportingTransac
 
 assert.equal(await initializeAppLock(), false);
 await setupPassword("native test password");
-const store = await getStore(); // Executes the real desktop schema/migrations and JSON restore trigger.
+const store = await getStore(); // Executes the real desktop schema/migrations and native snapshot writes.
 const cash = await store.createAccount({ name: "Private cash", type: "liquid", color: "#166534", openingBalance: 100000 });
 const fund = await store.createAccount({ name: "Fund", type: "investment", color: "#166534", openingBalance: 0 });
 const input = { kind: "transfer" as const, amount: 20000, accountId: cash.id, destinationAccountId: fund.id, category: null, date: "2026-09-01", description: null, effectiveAt: null };
@@ -40,6 +40,21 @@ await assert.rejects(() => unlockApp("backup password"));
 await unlockApp("changed password");
 
 const plainBackup = await serializeBackup(original, null);
+await invoke("check_export", { payload: plainBackup });
+await assert.rejects(() => invoke("database_read", { dataset: "sqlite_master" }));
+for (const field of ["destinationAmount", "rate", "date", "systemManaged"]) {
+  const invalid = JSON.parse(plainBackup);
+  const transfer = invalid.data.transactions[0];
+  if (field === "date") transfer.date = "2026-02-30";
+  else delete transfer[field];
+  if (field === "rate") transfer.myrAmount = null;
+  const payload = JSON.stringify(invalid);
+  await assert.rejects(() => store.restoreBackupFile(payload, null, "changed password"));
+  await assert.rejects(() => invoke("database_save", { payload }));
+  await assert.rejects(() => invoke("check_export", { payload }));
+}
+await invoke("test_reopen");
+await unlockApp("changed password");
 await assert.rejects(() => store.restoreBackupFile(plainBackup));
 assert.deepEqual(await store.getSnapshot(), original);
 await store.restoreBackupFile(plainBackup, null, "changed password");

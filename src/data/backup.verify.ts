@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { BrowserStore } from "./store";
 import { changePassword, initializeAppLock, requireUnlocked, setupPassword, unlockApp } from "./auth";
-import { createBackup, decryptBackup, encryptBackup, parseEncryptedBackup } from "./backup";
+import { createBackup, decryptBackup, encryptBackup, parseBackup, parseEncryptedBackup, serializeBackup } from "./backup";
 
 const saved = new Map<string, string>();
 let failPasswordRemoval = false;
@@ -34,6 +34,20 @@ tampered.ciphertext = (tampered.ciphertext[0] === "A" ? "B" : "A") + tampered.ci
 await assert.rejects(() => decryptBackup(JSON.stringify(tampered), "export-password"), /Incorrect backup password/);
 assert.throws(() => parseEncryptedBackup(JSON.stringify({ ...JSON.parse(encrypted), iterations: 1 })), /Unsupported/);
 assert.throws(() => parseEncryptedBackup(JSON.stringify({ ...JSON.parse(encrypted), iv: "x" })), /damaged/);
+for (const ciphertext of ["=".repeat(24), "a=".repeat(12)]) {
+  assert.throws(() => parseEncryptedBackup(JSON.stringify({ ...JSON.parse(encrypted), ciphertext })), /damaged/);
+}
+assert.throws(() => parseEncryptedBackup("[".repeat(33) + "]".repeat(33)), /too large/);
+assert.throws(() => parseEncryptedBackup(" ".repeat(171 * 1024 * 1024 + 1)), /too large/);
+assert.throws(() => parseBackup(" ".repeat(128 * 1024 * 1024 + 1)), /too large/);
+// Older exporters counted UTF-16 units, while the desktop reader counted bytes.
+{
+  const multilingual = structuredClone(original);
+  multilingual.accounts[0].name = "财".repeat(9 * 1024 * 1024);
+  const content = await serializeBackup(multilingual, null);
+  assert.ok(content.length < 25 * 1024 * 1024 && new Blob([content]).size > 25 * 1024 * 1024);
+  assert.deepEqual(parseBackup(content).data, multilingual);
+}
 assert.throws(() => parseEncryptedBackup("null"), /password-protected/);
 assert.throws(() => parseEncryptedBackup(JSON.stringify(createBackup(original))), /older, unencrypted/);
 await changePassword("export-password", "current-password");

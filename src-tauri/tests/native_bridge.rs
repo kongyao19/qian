@@ -1,4 +1,6 @@
 // Test-only IPC bridge; always uses a fresh temporary directory, never app data.
+#[path = "../src/schema.rs"]
+mod schema;
 #[allow(dead_code)]
 #[path = "../src/vault.rs"]
 mod vault;
@@ -46,18 +48,18 @@ fn main() {
                     vault.change_protection(None)?;
                     vault.lock();
                 }
-                "database_execute" => vault.execute(
-                    args["query"].as_str().unwrap(),
-                    args["values"].as_array().unwrap().clone(),
-                )?,
-                "database_select" => {
+                "database_initialize" => {
                     return vault
-                        .select(
-                            args["query"].as_str().unwrap(),
-                            args["values"].as_array().unwrap().clone(),
-                        )
+                        .initialize(args["currencies"].as_str().unwrap())
+                        .map(Value::Bool)
+                }
+                "check_export" => vault.check_export(args["payload"].as_str().unwrap())?,
+                "database_read" => {
+                    return vault
+                        .read(args["dataset"].as_str().unwrap())
                         .map(Value::Array)
                 }
+                "database_save" => vault.save(args["payload"].as_str().unwrap())?,
                 "database_replace" => vault.replace_authorized(
                     args["payload"].as_str().unwrap(),
                     password,

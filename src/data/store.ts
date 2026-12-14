@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { newId } from "../lib/utils";
 import { adoptBackupPassword, authorizeSensitiveAction, hasAppPassword, initializeAppLock, removeAppPassword, requireUnlocked } from "./auth";
-import { backupRequiresPassword, decryptBackup, parseBackup } from "./backup";
+import { MAX_BACKUP_SIZE, openBackup } from "./backup";
 import { investmentCategory, reportingTransactions, validateInvestmentHistory } from "./calculations";
 import { accountInvestmentHoldings, selectableInvestmentHoldings } from "./investment-holdings";
 import { familyUsageCategory, reconcileTng, reportingKind } from "./tng";
@@ -499,11 +499,10 @@ abstract class SnapshotStore implements DataStore {
   async restoreBackupFile(content: string, password: string | null = null, currentPassword = "") {
     await authorizeSensitiveAction(currentPassword);
     const previous = await this.loadSnapshot();
-    const protectedBackup = backupRequiresPassword(content);
-    const backup = protectedBackup ? await decryptBackup(content, password || "") : parseBackup(content);
+    const { backup, password: nextPassword } = await openBackup(content, password);
     try {
       await this.commit(clone(backup.data));
-      await adoptBackupPassword(protectedBackup ? password : null);
+      await adoptBackupPassword(nextPassword);
     } catch (error) {
       await this.saveSnapshot(previous);
       throw error;
@@ -532,175 +531,38 @@ export class BrowserStore extends SnapshotStore {
   }
 }
 
-class SqliteStore extends SnapshotStore {
-  private readonly database = {
-    execute: (query: string, values: unknown[] = []) => invoke<void>("database_execute", { query, values }),
-    select: <T>(query: string, values: unknown[] = []) => invoke<T>("database_select", { query, values }),
-  };
+function replacementBackup(snapshot: Snapshot) {
+  addMissingCategories(snapshot);
+  return validateBackup({ format: "qian-backup", version: BACKUP_VERSION, exportedAt: new Date().toISOString(), data: reconcileTng(snapshot) }, { allowLegacyCollections: true });
+}
 
-  async initialize() {
-    await this.database.execute("PRAGMA foreign_keys = ON");
-    await this.database.execute(`CREATE TABLE IF NOT EXISTS currencies (
-      code TEXT PRIMARY KEY COLLATE NOCASE, name TEXT NOT NULL, symbol TEXT, built_in INTEGER NOT NULL DEFAULT 0,
-      archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`);
-    const currencyCount = await this.database.select<Array<{ count: number }>>("SELECT COUNT(*) AS count FROM currencies");
-    if (!currencyCount[0]?.count) {
-      for (const currency of defaultCurrencies()) await this.database.execute(
-        "INSERT INTO currencies(code,name,symbol,built_in,archived,created_at) VALUES (?,?,?,?,?,?)",
-        [currency.code, currency.name, currency.symbol, 1, 0, currency.createdAt],
-      );
-    }
-    await this.database.execute(`CREATE TABLE IF NOT EXISTS accounts (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('liquid','investment','other')),
-      opening_balance INTEGER NOT NULL CHECK(opening_balance >= 0), created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
-    const accountColumns = await this.database.select<Array<{ name: string }>>("PRAGMA table_info(accounts)");
-    if (!accountColumns.some((item) => item.name === "color")) await this.database.execute("ALTER TABLE accounts ADD COLUMN color TEXT NOT NULL DEFAULT '#166534'");
-    if (!accountColumns.some((item) => item.name === "currency_code")) await this.database.execute("ALTER TABLE accounts ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'MYR'");
-    if (!accountColumns.some((item) => item.name === "current_rate")) await this.database.execute("ALTER TABLE accounts ADD COLUMN current_rate INTEGER DEFAULT 100");
-    if (!accountColumns.some((item) => item.name === "rate_updated_at")) await this.database.execute("ALTER TABLE accounts ADD COLUMN rate_updated_at TEXT");
-    if (!accountColumns.some((item) => item.name === "deleted_at")) await this.database.execute("ALTER TABLE accounts ADD COLUMN deleted_at TEXT");
-    if (!accountColumns.some((item) => item.name === "currency_balances")) await this.database.execute("ALTER TABLE accounts ADD COLUMN currency_balances TEXT");
-    if (!accountColumns.some((item) => item.name === "investment_holdings")) await this.database.execute("ALTER TABLE accounts ADD COLUMN investment_holdings TEXT");
-    await this.database.execute("UPDATE accounts SET currency_code='MYR',current_rate=100 WHERE currency_code IS NULL OR currency_code='MYR'");
-    await this.database.execute("UPDATE accounts SET rate_updated_at=updated_at WHERE rate_updated_at IS NULL");
-    await this.database.execute("UPDATE accounts SET currency_balances=json_array(json_object('currencyCode',currency_code,'openingBalance',opening_balance,'currentRate',current_rate,'rateUpdatedAt',rate_updated_at)) WHERE currency_balances IS NULL");
-    await this.database.execute("UPDATE accounts SET type = 'investment' WHERE type = 'other'");
-    await this.database.execute(`CREATE TABLE IF NOT EXISTS transactions (
-      id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('expense','income','transfer')), amount INTEGER NOT NULL CHECK(amount > 0),
-      account_id TEXT NOT NULL REFERENCES accounts(id), destination_account_id TEXT REFERENCES accounts(id), category TEXT,
-      date TEXT NOT NULL, description TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-      effective_at TEXT, system_managed INTEGER NOT NULL DEFAULT 0, tng_checkpoint_id TEXT, interval_start TEXT, interval_end TEXT,
-      CHECK(kind != 'transfer' OR (destination_account_id IS NOT NULL AND destination_account_id != account_id)))`);
-    const columns = await this.database.select<Array<{ name: string }>>("PRAGMA table_info(transactions)");
-    const names = new Set(columns.map((item) => item.name));
-    for (const [name, sql] of [
-      ["effective_at", "ALTER TABLE transactions ADD COLUMN effective_at TEXT"],
-      ["system_managed", "ALTER TABLE transactions ADD COLUMN system_managed INTEGER NOT NULL DEFAULT 0"],
-      ["tng_checkpoint_id", "ALTER TABLE transactions ADD COLUMN tng_checkpoint_id TEXT"],
-      ["interval_start", "ALTER TABLE transactions ADD COLUMN interval_start TEXT"],
-      ["interval_end", "ALTER TABLE transactions ADD COLUMN interval_end TEXT"],
-      ["rate", "ALTER TABLE transactions ADD COLUMN rate INTEGER DEFAULT 100"],
-      ["myr_amount", "ALTER TABLE transactions ADD COLUMN myr_amount INTEGER"],
-      ["destination_amount", "ALTER TABLE transactions ADD COLUMN destination_amount INTEGER"],
-      ["destination_myr_amount", "ALTER TABLE transactions ADD COLUMN destination_myr_amount INTEGER"],
-      ["currency_code", "ALTER TABLE transactions ADD COLUMN currency_code TEXT"],
-      ["destination_currency_code", "ALTER TABLE transactions ADD COLUMN destination_currency_code TEXT"],
-      ["investment_holding_id", "ALTER TABLE transactions ADD COLUMN investment_holding_id TEXT"],
-    ] as const) if (!names.has(name)) await this.database.execute(sql);
-    await this.database.execute("UPDATE transactions SET rate=100 WHERE rate IS NULL");
-    await this.database.execute("UPDATE transactions SET myr_amount=amount WHERE myr_amount IS NULL");
-    await this.database.execute("UPDATE transactions SET destination_amount=amount,destination_myr_amount=amount WHERE kind='transfer' AND destination_amount IS NULL");
-    await this.database.execute("UPDATE transactions SET currency_code=(SELECT currency_code FROM accounts WHERE accounts.id=transactions.account_id) WHERE currency_code IS NULL");
-    await this.database.execute("UPDATE transactions SET destination_currency_code=(SELECT currency_code FROM accounts WHERE accounts.id=transactions.destination_account_id) WHERE kind='transfer' AND destination_currency_code IS NULL");
-    await this.database.execute(`CREATE TABLE IF NOT EXISTS valuations (
-      id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), value INTEGER NOT NULL CHECK(value >= 0),
-      date TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL)`);
-    const valuationColumns = await this.database.select<Array<{ name: string }>>("PRAGMA table_info(valuations)");
-    if (!valuationColumns.some((item) => item.name === "investment_holding_id")) await this.database.execute("ALTER TABLE valuations ADD COLUMN investment_holding_id TEXT");
-    await this.database.execute(`CREATE TABLE IF NOT EXISTS categories (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, kind TEXT NOT NULL CHECK(kind IN ('expense','income')),
-      hidden INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, UNIQUE(kind, name))`);
-    await this.database.execute(`CREATE TABLE IF NOT EXISTS expense_collections (
-      id TEXT PRIMARY KEY, transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
-      person_name TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount > 0), collected INTEGER NOT NULL DEFAULT 0,
-      receiving_account_id TEXT REFERENCES accounts(id), collected_date TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
-    const collectionColumns = await this.database.select<Array<{ name: string }>>("PRAGMA table_info(expense_collections)");
-    if (!collectionColumns.some((item) => item.name === "received_amount")) await this.database.execute("ALTER TABLE expense_collections ADD COLUMN received_amount INTEGER");
-    if (!collectionColumns.some((item) => item.name === "received_myr_amount")) await this.database.execute("ALTER TABLE expense_collections ADD COLUMN received_myr_amount INTEGER");
-    if (!collectionColumns.some((item) => item.name === "received_currency_code")) await this.database.execute("ALTER TABLE expense_collections ADD COLUMN received_currency_code TEXT");
-    await this.database.execute("UPDATE expense_collections SET received_amount=amount,received_myr_amount=amount WHERE collected=1 AND received_amount IS NULL");
-    await this.database.execute("UPDATE expense_collections SET received_currency_code=(SELECT currency_code FROM accounts WHERE accounts.id=expense_collections.receiving_account_id) WHERE collected=1 AND received_currency_code IS NULL");
-    await this.database.execute(`CREATE TABLE IF NOT EXISTS tng_card (
-      singleton INTEGER PRIMARY KEY CHECK(singleton = 1), account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id),
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
-    await this.database.execute(`CREATE TABLE IF NOT EXISTS tng_checkpoints (
-      id TEXT PRIMARY KEY, reported_balance INTEGER NOT NULL CHECK(reported_balance >= 0), effective_at TEXT NOT NULL UNIQUE,
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
-    await this.database.execute(`CREATE TABLE IF NOT EXISTS tng_cards (
-      id TEXT PRIMARY KEY, account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
-    await this.database.execute(`CREATE TABLE IF NOT EXISTS tng_card_checkpoints (
-      id TEXT PRIMARY KEY, card_id TEXT NOT NULL REFERENCES tng_cards(id), reported_balance INTEGER NOT NULL CHECK(reported_balance >= 0),
-      effective_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
-    // Remove the old exact-time uniqueness constraint, preserving every checkpoint.
-    const checkpointSchema = await this.database.select<Array<{ sql: string }>>("SELECT sql FROM sqlite_master WHERE type='table' AND name='tng_card_checkpoints'");
-    if (/UNIQUE\s*\(card_id\s*,\s*effective_at\)/i.test(checkpointSchema[0]?.sql || "")) {
-      await this.database.execute(`BEGIN;
-        CREATE TABLE tng_card_checkpoints_date_only (
-        id TEXT PRIMARY KEY, card_id TEXT NOT NULL REFERENCES tng_cards(id), reported_balance INTEGER NOT NULL CHECK(reported_balance >= 0),
-        effective_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-        INSERT INTO tng_card_checkpoints_date_only SELECT * FROM tng_card_checkpoints;
-        DROP TRIGGER IF EXISTS restore_from_json;
-        DROP TABLE tng_card_checkpoints;
-        ALTER TABLE tng_card_checkpoints_date_only RENAME TO tng_card_checkpoints;
-        COMMIT;`);
-    }
-    await this.database.execute(`INSERT OR IGNORE INTO tng_cards(id,account_id,created_at,updated_at)
-      SELECT 'tng_migrated_' || account_id,account_id,created_at,updated_at FROM tng_card`);
-    await this.database.execute(`INSERT OR IGNORE INTO tng_card_checkpoints(id,card_id,reported_balance,effective_at,created_at,updated_at)
-      SELECT c.id,'tng_migrated_' || t.account_id,c.reported_balance,c.effective_at,c.created_at,c.updated_at
-      FROM tng_checkpoints c CROSS JOIN tng_card t`);
-    await this.database.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-    await this.database.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('currency','MYR')");
-    await this.database.execute("CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date)");
-    await this.database.execute("CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_id)");
-    await this.database.execute("CREATE INDEX IF NOT EXISTS idx_transactions_effective ON transactions(effective_at)");
-    await this.database.execute("CREATE INDEX IF NOT EXISTS idx_collections_transaction ON expense_collections(transaction_id)");
-    await this.database.execute("CREATE INDEX IF NOT EXISTS idx_collections_account ON expense_collections(receiving_account_id)");
-    await this.database.execute("CREATE INDEX IF NOT EXISTS idx_valuations_account ON valuations(account_id)");
-    await this.database.execute(`CREATE TRIGGER IF NOT EXISTS remember_account_after_insert AFTER INSERT ON transactions BEGIN
-      INSERT OR REPLACE INTO settings(key,value) VALUES ('lastAccountId',NEW.account_id); END`);
-    await this.database.execute(`CREATE TRIGGER IF NOT EXISTS remember_account_after_update AFTER UPDATE ON transactions BEGIN
-      INSERT OR REPLACE INTO settings(key,value) VALUES ('lastAccountId',NEW.account_id); END`);
-    await this.installRestoreTrigger();
-    const snapshot = await this.loadSnapshot();
-    if (addMissingCategories(snapshot)) await this.saveSnapshot(snapshot);
-    validateBackup({ format: "qian-backup", version: BACKUP_VERSION, exportedAt: new Date().toISOString(), data: snapshot }, { allowLegacyCollections: true });
-    await invoke("finish_data_migration");
+class SqliteStore extends SnapshotStore {
+  private select<T>(dataset: string) {
+    return invoke<T>("database_read", { dataset });
   }
 
-  private async installRestoreTrigger() {
-    await this.database.execute("DROP TRIGGER IF EXISTS restore_from_json");
-    await this.database.execute("DROP TABLE IF EXISTS restore_requests");
-    await this.database.execute("CREATE TABLE restore_requests (payload TEXT NOT NULL)");
-    await this.database.execute(`CREATE TRIGGER restore_from_json AFTER INSERT ON restore_requests BEGIN
-      DELETE FROM expense_collections; DELETE FROM transactions; DELETE FROM valuations; DELETE FROM tng_card_checkpoints; DELETE FROM tng_cards;
-      DELETE FROM tng_checkpoints; DELETE FROM tng_card;
-      DELETE FROM categories; DELETE FROM accounts; DELETE FROM currencies; DELETE FROM settings;
-      INSERT INTO currencies(code,name,symbol,built_in,archived,created_at)
-        SELECT json_extract(value,'$.code'),json_extract(value,'$.name'),json_extract(value,'$.symbol'),CAST(json_extract(value,'$.builtIn') AS INTEGER),CAST(json_extract(value,'$.archived') AS INTEGER),json_extract(value,'$.createdAt') FROM json_each(NEW.payload,'$.data.currencies');
-      INSERT INTO accounts(id,name,type,opening_balance,color,currency_code,current_rate,rate_updated_at,currency_balances,deleted_at,created_at,updated_at,investment_holdings)
-        SELECT json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.type'),CAST(json_extract(value,'$.openingBalance') AS INTEGER),json_extract(value,'$.color'),json_extract(value,'$.currencyCode'),CAST(json_extract(value,'$.currentRate') AS INTEGER),json_extract(value,'$.rateUpdatedAt'),json_extract(value,'$.currencyBalances'),json_extract(value,'$.deletedAt'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt'),json_extract(value,'$.investmentHoldings') FROM json_each(NEW.payload,'$.data.accounts');
-      INSERT INTO categories(id,name,kind,hidden,created_at)
-        SELECT json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.kind'),CAST(json_extract(value,'$.hidden') AS INTEGER),json_extract(value,'$.createdAt') FROM json_each(NEW.payload,'$.data.categories');
-      INSERT INTO tng_cards(id,account_id,created_at,updated_at)
-        SELECT json_extract(value,'$.id'),json_extract(value,'$.accountId'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.tngCards');
-      INSERT INTO tng_card_checkpoints(id,card_id,reported_balance,effective_at,created_at,updated_at)
-        SELECT json_extract(value,'$.id'),json_extract(value,'$.cardId'),CAST(json_extract(value,'$.reportedBalance') AS INTEGER),json_extract(value,'$.effectiveAt'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.tngCheckpoints');
-      INSERT INTO transactions(id,kind,amount,rate,myr_amount,destination_amount,destination_myr_amount,currency_code,destination_currency_code,account_id,destination_account_id,category,date,effective_at,description,system_managed,tng_checkpoint_id,interval_start,interval_end,created_at,updated_at,investment_holding_id)
-        SELECT json_extract(value,'$.id'),json_extract(value,'$.kind'),CAST(json_extract(value,'$.amount') AS INTEGER),CAST(json_extract(value,'$.rate') AS INTEGER),CAST(json_extract(value,'$.myrAmount') AS INTEGER),CAST(json_extract(value,'$.destinationAmount') AS INTEGER),CAST(json_extract(value,'$.destinationMyrAmount') AS INTEGER),json_extract(value,'$.currencyCode'),json_extract(value,'$.destinationCurrencyCode'),json_extract(value,'$.accountId'),json_extract(value,'$.destinationAccountId'),json_extract(value,'$.category'),json_extract(value,'$.date'),json_extract(value,'$.effectiveAt'),json_extract(value,'$.description'),CAST(json_extract(value,'$.systemManaged') AS INTEGER),json_extract(value,'$.tngCheckpointId'),json_extract(value,'$.intervalStart'),json_extract(value,'$.intervalEnd'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt'),json_extract(value,'$.investmentHoldingId') FROM json_each(NEW.payload,'$.data.transactions');
-      INSERT INTO expense_collections(id,transaction_id,person_name,amount,received_amount,received_myr_amount,received_currency_code,collected,receiving_account_id,collected_date,created_at,updated_at)
-        SELECT json_extract(value,'$.id'),json_extract(value,'$.transactionId'),json_extract(value,'$.personName'),CAST(json_extract(value,'$.amount') AS INTEGER),CAST(json_extract(value,'$.receivedAmount') AS INTEGER),CAST(json_extract(value,'$.receivedMyrAmount') AS INTEGER),json_extract(value,'$.receivedCurrencyCode'),CAST(json_extract(value,'$.collected') AS INTEGER),json_extract(value,'$.receivingAccountId'),json_extract(value,'$.collectedDate'),json_extract(value,'$.createdAt'),json_extract(value,'$.updatedAt') FROM json_each(NEW.payload,'$.data.expenseCollections');
-      INSERT INTO valuations(id,account_id,value,date,note,created_at,investment_holding_id)
-        SELECT json_extract(value,'$.id'),json_extract(value,'$.accountId'),CAST(json_extract(value,'$.value') AS INTEGER),json_extract(value,'$.date'),json_extract(value,'$.note'),json_extract(value,'$.createdAt'),json_extract(value,'$.investmentHoldingId') FROM json_each(NEW.payload,'$.data.valuations');
-      INSERT INTO settings(key,value) SELECT key,value FROM json_each(NEW.payload,'$.data.settings') WHERE key IN ('familyUsageCategoryId','investmentGainCategoryId','investmentLossCategoryId') AND type = 'text';
-      INSERT INTO settings(key,value) VALUES ('currency',json_extract(NEW.payload,'$.data.settings.currency'));
-      INSERT OR REPLACE INTO settings(key,value) SELECT 'lastAccountId',json_extract(NEW.payload,'$.data.settings.lastAccountId') WHERE json_type(NEW.payload,'$.data.settings.lastAccountId') != 'null';
-      DELETE FROM restore_requests;
-    END`);
+  async initialize() {
+    const migrated = await invoke<boolean>("database_initialize", { currencies: JSON.stringify(defaultCurrencies()) });
+    const snapshot = await this.loadSnapshot();
+    const changed = addMissingCategories(snapshot);
+    validateBackup({ format: "qian-backup", version: BACKUP_VERSION, exportedAt: new Date().toISOString(), data: snapshot }, { allowLegacyCollections: true });
+    // Rebuild older images once, after validation, to purge previously retained SQLite pages.
+    if (migrated || changed) await this.saveSnapshot(snapshot);
+    await invoke("finish_data_migration");
   }
 
   protected async loadSnapshot(): Promise<Snapshot> {
     await requireUnlocked();
     const [rawCurrencies, accounts, rawTransactions, rawCollections, valuations, rawCategories, cards, tngCheckpoints, settingsRows] = await Promise.all([
-      this.database.select<Array<Omit<CurrencyDefinition, "builtIn" | "archived"> & { builtIn: number; archived: number }>>("SELECT code,name,symbol,built_in AS builtIn,archived,created_at AS createdAt FROM currencies ORDER BY built_in DESC,code"),
-      this.database.select<Array<Omit<Account, "currencyBalances" | "investmentHoldings"> & { currencyBalances: string; investmentHoldings: string | null }>>("SELECT id,name,type,opening_balance AS openingBalance,color,currency_code AS currencyCode,current_rate AS currentRate,rate_updated_at AS rateUpdatedAt,currency_balances AS currencyBalances,investment_holdings AS investmentHoldings,deleted_at AS deletedAt,created_at AS createdAt,updated_at AS updatedAt FROM accounts ORDER BY created_at"),
-      this.database.select<Array<Omit<FinanceTransaction, "systemManaged"> & { systemManaged: number }>>(`SELECT id,kind,amount,rate,myr_amount AS myrAmount,destination_amount AS destinationAmount,destination_myr_amount AS destinationMyrAmount,currency_code AS currencyCode,destination_currency_code AS destinationCurrencyCode,account_id AS accountId,destination_account_id AS destinationAccountId,category,date,effective_at AS effectiveAt,description,system_managed AS systemManaged,tng_checkpoint_id AS tngCheckpointId,interval_start AS intervalStart,interval_end AS intervalEnd,investment_holding_id AS investmentHoldingId,created_at AS createdAt,updated_at AS updatedAt FROM transactions ORDER BY date DESC,created_at DESC`),
-      this.database.select<Array<Omit<ExpenseCollection, "collected"> & { collected: number }>>(`SELECT id,transaction_id AS transactionId,person_name AS personName,amount,received_amount AS receivedAmount,received_myr_amount AS receivedMyrAmount,received_currency_code AS receivedCurrencyCode,collected,receiving_account_id AS receivingAccountId,collected_date AS collectedDate,created_at AS createdAt,updated_at AS updatedAt FROM expense_collections ORDER BY created_at,id`),
-      this.database.select<Valuation[]>("SELECT id,account_id AS accountId,value,date,note,investment_holding_id AS investmentHoldingId,created_at AS createdAt FROM valuations ORDER BY date DESC,created_at DESC"),
-      this.database.select<Array<Omit<Category, "hidden"> & { hidden: number }>>("SELECT id,name,kind,hidden,created_at AS createdAt FROM categories ORDER BY name COLLATE NOCASE"),
-      this.database.select<TngCard[]>("SELECT id,account_id AS accountId,created_at AS createdAt,updated_at AS updatedAt FROM tng_cards ORDER BY created_at,id"),
-      this.database.select<TngCheckpoint[]>("SELECT id,card_id AS cardId,reported_balance AS reportedBalance,effective_at AS effectiveAt,created_at AS createdAt,updated_at AS updatedAt FROM tng_card_checkpoints ORDER BY effective_at"),
-      this.database.select<Array<{ key: string; value: string }>>("SELECT key,value FROM settings"),
+      this.select<Array<Omit<CurrencyDefinition, "builtIn" | "archived"> & { builtIn: number; archived: number }>>("currencies"),
+      this.select<Array<Omit<Account, "currencyBalances" | "investmentHoldings"> & { currencyBalances: string; investmentHoldings: string | null }>>("accounts"),
+      this.select<Array<Omit<FinanceTransaction, "systemManaged"> & { systemManaged: number }>>("transactions"),
+      this.select<Array<Omit<ExpenseCollection, "collected"> & { collected: number }>>("expenseCollections"),
+      this.select<Valuation[]>("valuations"),
+      this.select<Array<Omit<Category, "hidden"> & { hidden: number }>>("categories"),
+      this.select<TngCard[]>("tngCards"),
+      this.select<TngCheckpoint[]>("tngCheckpoints"),
+      this.select<Array<{ key: string; value: string }>>("settings"),
     ]);
     const rows = Object.fromEntries(settingsRows.map((item) => [item.key, item.value]));
     return {
@@ -725,12 +587,11 @@ class SqliteStore extends SnapshotStore {
   protected async saveSnapshot(snapshot: Snapshot) {
     await requireUnlocked();
     const backup: QianBackup = { format: "qian-backup", version: BACKUP_VERSION, exportedAt: new Date().toISOString(), data: snapshot };
-    await this.database.execute("INSERT INTO restore_requests(payload) VALUES (?)", [JSON.stringify(backup)]);
+    await invoke("database_save", { payload: JSON.stringify(backup) });
   }
 
   private async replaceSnapshot(snapshot: Snapshot, password: string | null, currentPassword: string) {
-    addMissingCategories(snapshot);
-    const backup = validateBackup({ format: "qian-backup", version: BACKUP_VERSION, exportedAt: new Date().toISOString(), data: reconcileTng(snapshot) }, { allowLegacyCollections: true });
+    const backup = replacementBackup(snapshot);
     await invoke("database_replace", { payload: JSON.stringify(backup), password, currentPassword });
   }
 
@@ -741,9 +602,8 @@ class SqliteStore extends SnapshotStore {
   }
 
   override async restoreBackupFile(content: string, password: string | null = null, currentPassword = "") {
-    const protectedBackup = backupRequiresPassword(content);
-    const backup = protectedBackup ? await decryptBackup(content, password || "") : parseBackup(content);
-    await this.replaceSnapshot(clone(backup.data), protectedBackup ? password : null, currentPassword);
+    const { backup, password: nextPassword } = await openBackup(content, password);
+    await this.replaceSnapshot(backup.data, nextPassword, currentPassword);
   }
 }
 
@@ -780,13 +640,14 @@ async function prepareBackupFileDialog() {
   await invoke("restore_backup_cursor");
 }
 
-export async function writeBackupFile(name: string, content: string): Promise<boolean> {
+export async function writeBackupFile(name: string, content: string, currentPassword: string): Promise<boolean> {
   if (isTauri()) {
-    const { save } = await import("@tauri-apps/plugin-dialog");
+    // Preflight the actual output through decryption, migrations and an isolated native rebuild.
+    const { backup } = await openBackup(content, currentPassword);
+    await invoke("check_export", { payload: JSON.stringify(replacementBackup(backup.data)) });
     await prepareBackupFileDialog();
-    const path = await save({ defaultPath: name, filters: [{ name: ".qian", extensions: ["json"] }] })
+    return invoke<boolean>("write_backup", { name, content, currentPassword })
       .finally(() => invoke("restore_backup_cursor"));
-    if (!path) return false; await invoke("write_backup", { path, content }); return true;
   }
   const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([content], { type: "application/json" }));
   link.download = name; link.click(); URL.revokeObjectURL(link.href); return true;
@@ -794,15 +655,19 @@ export async function writeBackupFile(name: string, content: string): Promise<bo
 
 export async function readBackupFile(): Promise<string | null> {
   if (isTauri()) {
-    const { open } = await import("@tauri-apps/plugin-dialog");
     await prepareBackupFileDialog();
-    const path = await open({ multiple: false, filters: [{ name: ".qian", extensions: ["json"] }] })
+    return invoke<string | null>("read_backup")
       .finally(() => invoke("restore_backup_cursor"));
-    return path ? invoke<string>("read_backup", { path }) : null;
   }
   return new Promise((resolve, reject) => {
     const input = document.createElement("input"); input.type = "file"; input.accept = ".json,application/json";
-    input.onchange = async () => { try { resolve(input.files?.[0] ? await input.files[0].text() : null); } catch (error) { reject(error); } };
+    input.onchange = async () => {
+      try {
+        const file = input.files?.[0];
+        if (file && file.size > MAX_BACKUP_SIZE) throw new Error("The selected backup is too large.");
+        resolve(file ? await file.text() : null);
+      } catch (error) { reject(error); }
+    };
     input.click();
   });
 }

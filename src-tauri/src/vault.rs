@@ -3,14 +3,13 @@ use argon2::{
     Argon2,
 };
 use rand::{rngs::OsRng, RngCore};
-use rusqlite::{backup::Backup, serialize::OwnedData, Connection, DatabaseName, OpenFlags};
+use rusqlite::{backup::Backup, Connection, OpenFlags, MAIN_DB};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    ptr::NonNull,
     time::Duration,
 };
 use zeroize::{Zeroize, Zeroizing};
@@ -59,7 +58,7 @@ impl Protection {
 
     fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, String> {
         let encrypted = protect(plaintext, &self.entropy(), false)?;
-        Ok([self.header(), encrypted.to_vec()].concat())
+        Ok([self.header().as_slice(), encrypted.as_slice()].concat())
     }
 
     fn open(bytes: &[u8], password: Option<&str>) -> Result<(Self, Zeroizing<Vec<u8>>), String> {
@@ -165,40 +164,41 @@ fn database(bytes: Option<&[u8]>) -> Result<Connection, String> {
         if bytes.len() < 100 || !bytes.starts_with(b"SQLite format 3\0") {
             return Err("The decrypted database has an invalid SQLite header.".into());
         }
-        // SQLite must own a sqlite3_malloc allocation when deserializing.
-        let pointer = NonNull::new(
-            unsafe { rusqlite::ffi::sqlite3_malloc64(bytes.len() as u64) }.cast::<u8>(),
-        )
-        .ok_or("Not enough memory to open the database.")?;
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.as_ptr(), bytes.len());
-            // SQLite cannot deserialize WAL images. Change only the private memory
-            // copy's journal format, as documented by sqlite3_deserialize.
-            *pointer.as_ptr().add(18) = 1;
-            *pointer.as_ptr().add(19) = 1;
-        }
-        let owned = unsafe { OwnedData::from_raw_nonnull(pointer, bytes.len()) };
-        db.deserialize(DatabaseName::Main, owned, false)
+        // SQLite cannot deserialize WAL images. Normalize only the private memory copy.
+        let normalized = bytes[..18].chain(&[1_u8, 1][..]).chain(&bytes[20..]);
+        db.deserialize_read_exact(MAIN_DB, normalized, bytes.len(), false)
             .map_err(sql_error)?;
     } else {
         db.execute_batch("PRAGMA user_version = 1;")
             .map_err(sql_error)?;
     }
     db.execute_batch(
-        "PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA journal_mode = MEMORY;",
+        "PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA journal_mode = MEMORY; PRAGMA secure_delete = ON; PRAGMA trusted_schema = OFF;",
     )
     .map_err(sql_error)?;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     db.authorizer(Some(|context: AuthContext<'_>| match context.action {
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
         AuthAction::Pragma { pragma_name, .. }
-            if !["foreign_keys", "table_info", "page_count"]
+            if !["foreign_keys", "table_info", "page_count", "user_version"]
                 .contains(&pragma_name.to_ascii_lowercase().as_str()) =>
         {
             Authorization::Deny
         }
         _ => Authorization::Allow,
-    }));
+    }))
+    .map_err(sql_error)?;
+    Ok(db)
+}
+
+// Build from empty pages. No freelist, old trigger or recoverable row crosses protection boundaries.
+fn snapshot_database(payload: &str) -> Result<Connection, String> {
+    if payload.len() as u64 > MAX_SIZE {
+        return Err("The database exceeds the supported size.".into());
+    }
+    let db = database(None)?;
+    crate::schema::populate(&db, payload).map_err(sql_error)?;
+    crate::schema::check_snapshot(&db, payload)?;
     Ok(db)
 }
 
@@ -207,34 +207,60 @@ fn sql_error(error: rusqlite::Error) -> String {
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-    if fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_SIZE {
-        return Err("The database exceeds the supported size.".into());
-    }
-    fs::read(path).map_err(|e| e.to_string())
-}
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_SIZE {
         return Err("The database exceeds the supported size.".into());
     }
+    Ok(bytes)
+}
+
+const CHANGED: &str =
+    "The vault changed outside Qian. Close Qian and check the vault before continuing.";
+
+fn check_file(path: &Path, expected: &[u8; 32]) -> Result<(), String> {
+    let mut file = File::open(path).map_err(|_| CHANGED)?.take(MAX_SIZE + 1);
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|_| CHANGED)?;
+    if file.limit() == 0 || <[u8; 32]>::from(hash.finalize()) != *expected {
+        return Err(CHANGED.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_checked(path, bytes, || Ok(()))
+}
+
+fn write_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let temporary = path.with_extension(format!("{:016x}.tmp", OsRng.next_u64()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|e| format!("Could not create temporary file: {e}"))?;
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        let written = file.write_all(bytes).and_then(|_| file.sync_all());
         drop(file);
-        fs::rename(&temporary, path)
+        written.map_err(|e| format!("Could not save the file: {e}"))?;
+        check()?;
+        fs::rename(&temporary, path).map_err(|e| format!("Could not save the file: {e}"))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result.map_err(|e| format!("Could not save the encrypted database: {e}"))
+    result
 }
 
 struct Session {
+    fingerprint: [u8; 32],
     db: Connection,
     protection: Protection,
 }
@@ -296,6 +322,10 @@ impl Vault {
     }
 
     pub fn password_status(&self) -> Result<bool, String> {
+        if let Some(active) = &self.session {
+            check_file(&self.path, &active.fingerprint)?;
+            return Ok(active.protection.password);
+        }
         if self.path.exists() {
             return Ok(header(&read_file(&self.path)?)?.0);
         }
@@ -303,11 +333,8 @@ impl Vault {
     }
 
     pub fn require_unlocked(&self) -> Result<(), String> {
-        if self.session.is_some() {
-            Ok(())
-        } else {
-            Err("Qian is locked.".into())
-        }
+        let session = self.session.as_ref().ok_or("Qian is locked.")?;
+        check_file(&self.path, &session.fingerprint)
     }
 
     pub fn lock(&mut self) {
@@ -318,7 +345,13 @@ impl Vault {
         if !self.password_status()? {
             return Err("No password is configured.".into());
         }
-        if self.path.exists() {
+        if let Some(active) = &self.session {
+            let bytes = read_file(&self.path)?;
+            if <[u8; 32]>::from(Sha256::digest(&bytes)) != active.fingerprint {
+                return Err(CHANGED.into());
+            }
+            Protection::open(&bytes, Some(password))?;
+        } else if self.path.exists() {
             Protection::open(&read_file(&self.path)?, Some(password))?;
         } else if let Some(hash) = self.legacy_hash()? {
             let hash =
@@ -338,8 +371,10 @@ impl Vault {
             return Ok(());
         }
         if self.path.exists() {
-            let (protection, data) = Protection::open(&read_file(&self.path)?, password)?;
+            let bytes = read_file(&self.path)?;
+            let (protection, data) = Protection::open(&bytes, password)?;
             self.session = Some(Session {
+                fingerprint: Sha256::digest(&bytes).into(),
                 db: database(Some(&data))?,
                 protection,
             });
@@ -359,7 +394,7 @@ impl Vault {
                 .run_to_completion(128, Duration::from_millis(10), None)
                 .map_err(sql_error)?;
             // A backup can retain the source's WAL header even in a memory database.
-            let serialized = db.serialize(DatabaseName::Main).map_err(sql_error)?;
+            let serialized = db.serialize(MAIN_DB).map_err(sql_error)?;
             let normalized = database(Some(&serialized))?;
             drop(serialized);
             db = normalized;
@@ -368,22 +403,45 @@ impl Vault {
             self.migration_guard = Some(guard);
         }
         let protection = Protection::new(password)?;
-        self.persist(&db, &protection)?;
-        self.session = Some(Session { db, protection });
+        let fingerprint = Self::persist(&self.path, &mut db, &protection, None)?;
+        self.session = Some(Session {
+            db,
+            protection,
+            fingerprint,
+        });
         Ok(())
     }
 
-    fn persist(&self, db: &Connection, protection: &Protection) -> Result<(), String> {
-        let data = db.serialize(DatabaseName::Main).map_err(sql_error)?;
+    fn persist(
+        path: &Path,
+        db: &mut Connection,
+        protection: &Protection,
+        expected: Option<&[u8; 32]>,
+    ) -> Result<[u8; 32], String> {
+        let data = db.serialize(MAIN_DB).map_err(sql_error)?;
         let encrypted = protection.seal(&data)?;
-        atomic_write(&self.path, &encrypted)
+        if encrypted.len() as u64 > MAX_SIZE {
+            return Err("The database exceeds the supported size.".into());
+        }
+        write_checked(path, &encrypted, || match expected {
+            Some(previous) => check_file(path, previous),
+            None if path.try_exists().unwrap_or(true) => Err(CHANGED.into()),
+            None => Ok(()),
+        })?;
+        Ok(Sha256::digest(&encrypted).into())
     }
 
     pub fn change_protection(&mut self, password: Option<&str>) -> Result<(), String> {
         self.require_unlocked()?;
         let next = Protection::new(password)?;
-        self.persist(&self.session.as_ref().unwrap().db, &next)?;
-        self.session.as_mut().unwrap().protection = next;
+        let session = self.session.as_mut().unwrap();
+        session.fingerprint = Self::persist(
+            &self.path,
+            &mut session.db,
+            &next,
+            Some(&session.fingerprint),
+        )?;
+        session.protection = next;
         Ok(())
     }
 
@@ -401,56 +459,105 @@ impl Vault {
         self.replace(payload, password)
     }
 
-    pub fn replace(&mut self, payload: &str, password: Option<&str>) -> Result<(), String> {
+    fn replace(&mut self, payload: &str, password: Option<&str>) -> Result<(), String> {
         self.require_unlocked()?;
         let next = Protection::new(password)?;
-        let bytes = self
-            .session
-            .as_ref()
-            .unwrap()
-            .db
-            .serialize(DatabaseName::Main)
-            .map_err(sql_error)?;
-        let db = database(Some(&bytes))?;
-        db.execute(
-            "INSERT INTO restore_requests(payload) VALUES (?)",
-            [payload],
-        )
-        .map_err(sql_error)?;
-        self.persist(&db, &next)?;
-        drop(bytes);
+        let mut db = snapshot_database(payload)?;
+        let fingerprint = Self::persist(
+            &self.path,
+            &mut db,
+            &next,
+            Some(&self.session.as_ref().unwrap().fingerprint),
+        )?;
         self.session = Some(Session {
             db,
             protection: next,
+            fingerprint,
         });
         Ok(())
     }
 
-    pub fn execute(&mut self, query: &str, values: Vec<Value>) -> Result<(), String> {
+    pub fn check_export(&self, payload: &str) -> Result<(), String> {
         self.require_unlocked()?;
-        let session = self.session.as_ref().unwrap();
-        // Work on a memory copy: SQL errors and disk failures cannot partially commit.
-        let bytes = session
-            .db
-            .serialize(DatabaseName::Main)
-            .map_err(sql_error)?;
-        let db = database(Some(&bytes))?;
-        if values.is_empty() {
-            db.execute_batch(query).map_err(sql_error)?;
-        } else {
-            db.execute(query, rusqlite::params_from_iter(bind_values(values)?))
-                .map_err(sql_error)?;
+        let mut db = snapshot_database(payload)?;
+        let bytes = db.serialize(MAIN_DB).map_err(sql_error)?;
+        // Include actual Windows encryption overhead in the same size check used on restore.
+        if self
+            .session
+            .as_ref()
+            .unwrap()
+            .protection
+            .seal(&bytes)?
+            .len() as u64
+            > MAX_SIZE
+        {
+            return Err("The database exceeds the supported size.".into());
         }
+        Ok(())
+    }
+
+    pub fn initialize(&mut self, currencies: &str) -> Result<bool, String> {
+        self.require_unlocked()?;
+        let session = self.session.as_mut().unwrap();
+        let version: i64 = session
+            .db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(sql_error)?;
+        if version > 2 {
+            return Err("The encrypted database is damaged or unsupported. Restore a backup; Qian will not replace it.".into());
+        }
+        if version == 2 {
+            return Ok(false);
+        }
+        let db = database(Some(&session.db.serialize(MAIN_DB).map_err(sql_error)?))?;
+        crate::schema::migrate(&db, currencies).map_err(sql_error)?;
+        // Do not replace the file until the frontend has validated the migrated snapshot.
+        session.db = db;
+        Ok(true)
+    }
+
+    pub fn save(&mut self, payload: &str) -> Result<(), String> {
+        self.require_unlocked()?;
+        let mut db = snapshot_database(payload)?;
+        let session = self.session.as_mut().unwrap();
+        crate::schema::check_edit(&session.db, &db)?;
+        session.fingerprint = Self::persist(
+            &self.path,
+            &mut db,
+            &session.protection,
+            Some(&session.fingerprint),
+        )?;
+        session.db = db;
+        Ok(())
+    }
+
+    pub fn read(&self, dataset: &str) -> Result<Vec<Value>, String> {
+        self.select(crate::schema::query(dataset)?)
+    }
+
+    #[cfg(test)]
+    pub fn execute(&mut self, query: &str) -> Result<(), String> {
+        self.require_unlocked()?;
+        let session = self.session.as_mut().unwrap();
+        // Work on a memory copy: SQL errors and disk failures cannot partially commit.
+        let bytes = session.db.serialize(MAIN_DB).map_err(sql_error)?;
+        let mut db = database(Some(&bytes))?;
+        db.execute_batch(query).map_err(sql_error)?;
         if !db.is_autocommit() {
             return Err("Database operation left an unfinished transaction.".into());
         }
-        self.persist(&db, &session.protection)?;
+        session.fingerprint = Self::persist(
+            &self.path,
+            &mut db,
+            &session.protection,
+            Some(&session.fingerprint),
+        )?;
         drop(bytes);
         self.session.as_mut().unwrap().db = db;
         Ok(())
     }
 
-    pub fn select(&self, query: &str, values: Vec<Value>) -> Result<Vec<Value>, String> {
+    fn select(&self, query: &str) -> Result<Vec<Value>, String> {
         self.require_unlocked()?;
         let mut statement = self
             .session
@@ -468,7 +575,7 @@ impl Vault {
             .map(str::to_owned)
             .collect();
         let rows = statement
-            .query_map(rusqlite::params_from_iter(bind_values(values)?), |row| {
+            .query_map([], |row| {
                 let mut object = serde_json::Map::new();
                 for (index, name) in names.iter().enumerate() {
                     use rusqlite::types::ValueRef;
@@ -502,16 +609,16 @@ impl Vault {
             return Ok(());
         }
         // Confirm the saved encrypted copy decrypts to the active database before retiring plaintext.
-        let session = self.session.as_ref().unwrap();
+        let session = self.session.as_mut().unwrap();
         let bytes = read_file(&self.path)?;
+        header(&bytes)?;
+        check_file(&self.path, &session.fingerprint)?;
         let decrypted = protect(&bytes[HEADER_SIZE..], &session.protection.entropy(), true)?;
-        let current = session
-            .db
-            .serialize(DatabaseName::Main)
-            .map_err(sql_error)?;
+        let current = session.db.serialize(MAIN_DB).map_err(sql_error)?;
         if &*current != decrypted.as_slice() {
             return Err("Migration verification failed; the original data was kept.".into());
         }
+        drop(current);
         if let Some(path) = self.legacy_database() {
             let _guard = legacy_guard(&path)?;
             if Sha256::digest(read_file(&path)?).as_slice() != read_file(&marker)?.as_slice() {
@@ -550,27 +657,6 @@ fn legacy_guard(path: &Path) -> Result<File, String> {
         .map_err(|_| "Close the older Qian app before migrating its database.".into())
 }
 
-fn bind_values(values: Vec<Value>) -> Result<Vec<rusqlite::types::Value>, String> {
-    values
-        .into_iter()
-        .map(|value| {
-            Ok(match value {
-                Value::Null => rusqlite::types::Value::Null,
-                Value::Bool(value) => rusqlite::types::Value::Integer(i64::from(value)),
-                Value::Number(value) => {
-                    if let Some(integer) = value.as_i64() {
-                        rusqlite::types::Value::Integer(integer)
-                    } else {
-                        rusqlite::types::Value::Real(value.as_f64().ok_or("Invalid SQL number.")?)
-                    }
-                }
-                Value::String(value) => rusqlite::types::Value::Text(value),
-                _ => return Err("Unsupported SQL parameter.".into()),
-            })
-        })
-        .collect()
-}
-
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -594,18 +680,18 @@ mod tests {
     }
     fn populate(vault: &mut Vault) {
         vault.unlock(None).unwrap();
-        vault.execute("CREATE TABLE accounts (name TEXT NOT NULL); INSERT INTO accounts VALUES ('Private savings');", vec![]).unwrap();
+        vault.execute("CREATE TABLE accounts (name TEXT NOT NULL); INSERT INTO accounts VALUES ('Private savings');").unwrap();
     }
     fn name(vault: &Vault) -> Value {
-        vault.select("SELECT name FROM accounts", vec![]).unwrap()[0]["name"].clone()
+        vault.select("SELECT name FROM accounts").unwrap()[0]["name"].clone()
     }
 
     #[test]
     fn encryption_lock_reopen_password_change_and_removal() {
         let fixture = Fixture::new();
         let mut vault = fixture.vault();
-        assert!(vault.select("SELECT 1", vec![]).is_err());
-        assert!(vault.execute("CREATE TABLE x (id)", vec![]).is_err());
+        assert!(vault.select("SELECT 1").is_err());
+        assert!(vault.execute("CREATE TABLE x (id)").is_err());
         populate(&mut vault);
         let saved = fs::read(&vault.path).unwrap();
         assert!(!saved
@@ -654,10 +740,7 @@ mod tests {
         populate(&mut vault);
         let original = fs::read(&vault.path).unwrap();
         assert!(vault
-            .execute(
-                "UPDATE accounts SET name='Changed'; INSERT INTO missing VALUES(1);",
-                vec![]
-            )
+            .execute("UPDATE accounts SET name='Changed'; INSERT INTO missing VALUES(1);")
             .is_err());
         assert_eq!(name(&vault), "Private savings");
         let guard = OpenOptions::new()
@@ -665,9 +748,7 @@ mod tests {
             .share_mode(1)
             .open(&vault.path)
             .unwrap();
-        assert!(vault
-            .execute("UPDATE accounts SET name='Changed'", vec![])
-            .is_err());
+        assert!(vault.execute("UPDATE accounts SET name='Changed'").is_err());
         assert!(vault.change_protection(Some("new password")).is_err());
         assert_eq!(name(&vault), "Private savings");
         assert_eq!(fs::read(&vault.path).unwrap(), original);
@@ -683,12 +764,90 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_backup_does_not_replace_previous_file() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("backup.json");
+        atomic_write(&path, b"original").unwrap();
+        assert!(write_checked(&path, b"replacement", || Err("interrupted".into())).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+        atomic_write(&path, b"replacement").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"replacement");
+    }
+
+    fn sample_snapshot(label: &str) -> String {
+        let date = "2026-09-01";
+        serde_json::json!({
+            "format":"qian-backup","version":11,"exportedAt":date,"data":{
+            "accounts":[{"id":"one","type":"liquid","name":label,"createdAt":date,"updatedAt":date,
+                "currencyCode":"MYR","openingBalance":0,"currentRate":100,"rateUpdatedAt":date,"color":"#166534",
+                "currencyBalances":[{"currencyCode":"MYR","openingBalance":0,"currentRate":100,"rateUpdatedAt":date}]}],
+            "currencies":[{"code":"MYR","name":"Ringgit","symbol":"RM","builtIn":true,"archived":false,"createdAt":date}],
+            "categories":[],"tngCards":[],"tngCheckpoints":[],"transactions":[],"expenseCollections":[],"valuations":[],
+            "settings":{"currency":"MYR","lastAccountId":null}
+        }}).to_string()
+    }
+
+    #[test]
+    fn external_replacement_does_not_disable_protection_or_allow_overwrite() {
+        let fixture = Fixture::new();
+        let mut vault = fixture.vault();
+        vault.unlock(Some("x")).unwrap();
+        let old = fs::read(&vault.path).unwrap();
+        fs::remove_file(&vault.path).unwrap();
+        assert!(vault.password_status().is_err());
+        assert!(vault.require_unlocked().is_err());
+        assert!(vault.check_export(&sample_snapshot("new")).is_err());
+        assert!(vault.unlock(None).is_err());
+        assert!(vault.change_protection(None).is_err());
+        assert!(!vault.path.exists());
+        let mut modified = old.clone();
+        modified[8] = 0;
+        fs::write(&vault.path, &modified).unwrap();
+        assert!(vault.verify("x").is_err());
+        assert!(vault
+            .replace_authorized(&sample_snapshot("new"), None, "")
+            .is_err());
+        assert!(vault.execute("CREATE TABLE unexpected(id)").is_err());
+        assert_eq!(fs::read(&vault.path).unwrap(), modified);
+        fs::write(&vault.path, &old).unwrap();
+        vault.verify("x").unwrap();
+    }
+
+    #[test]
+    fn replacement_does_not_copy_deleted_pages_or_schema() {
+        let fixture = Fixture::new();
+        let mut vault = fixture.vault();
+        vault.unlock(Some("x")).unwrap();
+        let marker = "synthetic-old-financial-marker".repeat(500);
+        vault.replace(&sample_snapshot(&marker), Some("x")).unwrap();
+        vault.execute("CREATE TABLE old_table(data TEXT)").unwrap();
+        let mut reset: Value = serde_json::from_str(&sample_snapshot("unused")).unwrap();
+        reset["data"]["accounts"] = serde_json::json!([]);
+        assert!(vault.read("SELECT * FROM accounts").is_err());
+        assert!(vault.save(&reset.to_string()).is_err());
+        assert!(vault
+            .replace_authorized(&reset.to_string(), None, "wrong")
+            .is_err());
+        vault
+            .replace_authorized(&reset.to_string(), None, "x")
+            .unwrap();
+        let (_, bytes) = Protection::open(&fs::read(&vault.path).unwrap(), None).unwrap();
+        for item in ["synthetic-old-financial-marker", "old_table"] {
+            assert!(!bytes.windows(item.len()).any(|w| w == item.as_bytes()));
+        }
+        vault.lock();
+        vault.unlock(None).unwrap();
+        assert!(vault.read("accounts").unwrap().is_empty());
+    }
+
+    #[test]
     fn restore_and_password_are_one_commit() {
         use std::os::windows::fs::OpenOptionsExt;
         let fixture = Fixture::new();
         let mut vault = fixture.vault();
         populate(&mut vault);
-        vault.execute("CREATE TABLE restore_requests(payload TEXT); CREATE TRIGGER restore_from_json AFTER INSERT ON restore_requests BEGIN DELETE FROM accounts; INSERT INTO accounts VALUES(json_extract(NEW.payload,'$.name')); DELETE FROM restore_requests; END;", vec![]).unwrap();
+        let payload = sample_snapshot("Restored");
         assert!(vault.replace("{}", Some("new password")).is_err());
         assert_eq!(name(&vault), "Private savings");
         assert!(!vault.password_status().unwrap());
@@ -698,16 +857,12 @@ mod tests {
             .share_mode(1)
             .open(&vault.path)
             .unwrap();
-        assert!(vault
-            .replace(r#"{"name":"Restored"}"#, Some("new password"))
-            .is_err());
+        assert!(vault.replace(&payload, Some("new password")).is_err());
         assert_eq!(name(&vault), "Private savings");
         assert_eq!(fs::read(&vault.path).unwrap(), saved);
         assert!(!vault.password_status().unwrap());
         drop(guard);
-        vault
-            .replace(r#"{"name":"Restored"}"#, Some("new password"))
-            .unwrap();
+        vault.replace(&payload, Some("new password")).unwrap();
         vault.lock();
         assert!(vault.unlock(None).is_err());
         vault.unlock(Some("new password")).unwrap();
@@ -720,15 +875,11 @@ mod tests {
         let mut vault = fixture.vault();
         populate(&mut vault);
         assert!(vault
-            .execute("ATTACH DATABASE ':memory:' AS external", vec![])
+            .execute("ATTACH DATABASE ':memory:' AS external")
             .is_err());
-        assert!(vault.execute("PRAGMA temp_store = FILE", vec![]).is_err());
-        assert!(vault
-            .execute("PRAGMA journal_mode = DELETE", vec![])
-            .is_err());
-        assert!(vault
-            .select("DELETE FROM accounts RETURNING name", vec![])
-            .is_err());
+        assert!(vault.execute("PRAGMA temp_store = FILE").is_err());
+        assert!(vault.execute("PRAGMA journal_mode = DELETE").is_err());
+        assert!(vault.select("DELETE FROM accounts RETURNING name").is_err());
         assert_eq!(name(&vault), "Private savings");
         assert!(Vault::new(fixture.0.join("app"), None).is_err());
     }
@@ -785,10 +936,7 @@ mod tests {
             "opening must not change the source"
         );
         vault
-            .execute(
-                "CREATE TABLE IF NOT EXISTS settings(key TEXT, value TEXT)",
-                vec![],
-            )
+            .execute("CREATE TABLE IF NOT EXISTS settings(key TEXT, value TEXT)")
             .unwrap();
         vault.finish_migration().unwrap();
         assert!(!path.exists());

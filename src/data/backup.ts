@@ -1,26 +1,59 @@
 import { BACKUP_VERSION, type QianBackup, type Snapshot } from "./types";
 import { validateBackup } from "./validation";
 
-const MAX_BACKUP_SIZE = 25 * 1024 * 1024;
+// Match the native snapshot budget in UTF-8 bytes, including old multilingual exports.
+// Encrypted files need room for base64, the GCM tag and the versioned JSON envelope.
+const MAX_PLAINTEXT = 128 * 1024 * 1024;
+export const MAX_BACKUP_SIZE = 171 * 1024 * 1024;
+const TOO_LARGE = "The selected backup is too large.";
+
+function checkSize(content: string, limit: number) {
+  if (content.length > limit || (content.length > limit / 3 && new Blob([content]).size > limit)) throw new Error(TOO_LARGE);
+}
+
+function readJson(content: string, limit: number): unknown {
+  checkSize(content, limit);
+  // Reject pathologically deep containers before cloning or traversing untrusted JSON.
+  let depth = 0, quoted = false, containers = 0, separators = 0;
+  for (let i = 0; i < content.length; i++) {
+    const c = content[i];
+    if (quoted && c === "\\") { i++; continue; }
+    if (c === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (c === "," && ++separators > 8_000_000) throw new Error(TOO_LARGE);
+    if (c === "{" || c === "[") {
+      if (++depth > 32 || ++containers > 1_000_000) throw new Error(TOO_LARGE);
+    } else if (c === "}" || c === "]") depth--;
+  }
+  try { return JSON.parse(content); } catch { throw new Error("The selected file is not valid JSON."); }
+}
 const ITERATIONS = 600_000;
 const header = { format: "qian-encrypted-backup", version: 1, cipher: "AES-256-GCM", kdf: "PBKDF2-SHA256", iterations: ITERATIONS } as const;
 type EncryptedBackup = typeof header & { salt: string; iv: string; ciphertext: string };
 const authenticatedHeader = new TextEncoder().encode(JSON.stringify(header));
 
 function encodeBytes(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return btoa(binary);
+  // Whole chunks are a multiple of three, so only the last one needs base64 padding.
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += 24576) chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24576))));
+  return chunks.join("");
 }
 
 function decodeBytes(value: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const bytes = new Uint8Array(value.length / 4 * 3 - padding);
+  for (let offset = 0; offset < value.length; offset += 32768) {
+    const chunk = atob(value.slice(offset, offset + 32768));
+    for (let i = 0; i < chunk.length; i++) bytes[offset / 4 * 3 + i] = chunk.charCodeAt(i);
+  }
+  return bytes;
 }
 
 export function parseEncryptedBackup(content: string): EncryptedBackup {
-  if (content.length > MAX_BACKUP_SIZE) throw new Error("The selected backup is too large.");
-  let value: Partial<EncryptedBackup>;
-  try { value = JSON.parse(content); } catch { throw new Error("The selected file is not valid JSON."); }
+  return validateEnvelope(readJson(content, MAX_BACKUP_SIZE) as Partial<EncryptedBackup>);
+}
+
+function validateEnvelope(value: Partial<EncryptedBackup>): EncryptedBackup {
   if (!value || typeof value !== "object") throw new Error("Choose a password-protected Qian backup.");
   if ((value.format as string) === "qian-backup" || (value.format as string) === "qianlai-backup") {
     throw new Error("This is an older, unencrypted backup with no backup password. Export a new password-protected backup from the original Qian data.");
@@ -28,28 +61,37 @@ export function parseEncryptedBackup(content: string): EncryptedBackup {
   if (Object.entries(header).some(([key, expected]) => value[key as keyof EncryptedBackup] !== expected)) throw new Error("Unsupported encrypted backup format.");
   try {
     if (typeof value.salt !== "string" || typeof value.iv !== "string" || typeof value.ciphertext !== "string"
-      || decodeBytes(value.salt).length !== 16 || decodeBytes(value.iv).length !== 12 || decodeBytes(value.ciphertext).length < 16) throw new Error();
+      || !/^[A-Za-z0-9+/]{22}==$/.test(value.salt) || !/^[A-Za-z0-9+/]{16}$/.test(value.iv)
+      || value.ciphertext.length < 24 || value.ciphertext.length % 4 !== 0
+      || value.ciphertext.length > Math.ceil((MAX_PLAINTEXT + 16) / 3) * 4 || /[^A-Za-z0-9+/=]/.test(value.ciphertext)
+      || value.ciphertext.indexOf("=") !== (value.ciphertext.endsWith("==") ? value.ciphertext.length - 2
+        : value.ciphertext.endsWith("=") ? value.ciphertext.length - 1 : -1)) throw new Error();
   } catch { throw new Error("The encrypted backup is damaged or incomplete."); }
   return value as EncryptedBackup;
 }
 
-export function backupRequiresPassword(content: string): boolean {
-  if (content.length > MAX_BACKUP_SIZE) throw new Error("The selected backup is too large.");
-  let value: unknown;
-  try { value = JSON.parse(content); } catch { throw new Error("The selected file is not valid JSON."); }
+export function inspectBackup(content: string): EncryptedBackup | QianBackup {
+  const value = readJson(content, MAX_BACKUP_SIZE);
   if ((value as { format?: string } | null)?.format === "qian-encrypted-backup") {
-    parseEncryptedBackup(content);
-    return true;
+    return validateEnvelope(value as Partial<EncryptedBackup>);
   }
+  checkSize(content, MAX_PLAINTEXT);
+  return validateBackup(value, { allowLegacyCollections: true });
+}
+
+export function backupRequiresPassword(content: string): boolean {
+  return inspectBackup(content).format === "qian-encrypted-backup";
+}
+
+function exportContent(snapshot: Snapshot): string {
+  const content = JSON.stringify(createBackup(snapshot));
+  // Exercise the same upgrade, bounds and record checks that will run on import.
   parseBackup(content);
-  return false;
+  return content;
 }
 
 export async function serializeBackup(snapshot: Snapshot, password: string | null): Promise<string> {
-  if (password !== null) return encryptBackup(snapshot, password);
-  const content = JSON.stringify(createBackup(snapshot));
-  if (content.length > MAX_BACKUP_SIZE) throw new Error("This backup exceeds the 25 MB limit.");
-  return content;
+  return password === null ? exportContent(snapshot) : encryptBackup(snapshot, password);
 }
 
 async function backupKey(password: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
@@ -63,22 +105,32 @@ export async function encryptBackup(snapshot: Snapshot, password: string): Promi
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await backupKey(password, salt);
-  const plaintext = new TextEncoder().encode(JSON.stringify(createBackup(snapshot)));
+  const plaintext = new TextEncoder().encode(exportContent(snapshot));
   const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: authenticatedHeader }, key, plaintext);
   const content = JSON.stringify({ ...header, salt: encodeBytes(salt), iv: encodeBytes(iv), ciphertext: encodeBytes(new Uint8Array(ciphertext)) });
-  if (content.length > MAX_BACKUP_SIZE) throw new Error("This encrypted backup exceeds the 25 MB limit.");
+  checkSize(content, MAX_BACKUP_SIZE);
   return content;
 }
 
 export async function decryptBackup(content: string, password: string): Promise<QianBackup> {
-  const envelope = parseEncryptedBackup(content);
+  return decryptEnvelope(parseEncryptedBackup(content), password);
+}
+
+export async function openBackup(content: string, password: string | null) {
+  const value = inspectBackup(content);
+  return value.format === "qian-encrypted-backup"
+    ? { backup: await decryptEnvelope(value, password || ""), password }
+    : { backup: value, password: null };
+}
+
+async function decryptEnvelope(envelope: EncryptedBackup, password: string): Promise<QianBackup> {
   const key = await backupKey(password, decodeBytes(envelope.salt));
   let plaintext: ArrayBuffer;
   try {
     plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decodeBytes(envelope.iv), additionalData: authenticatedHeader },
       key, decodeBytes(envelope.ciphertext));
   } catch { throw new Error("Incorrect backup password, or the file has been damaged. Your current data is unchanged."); }
-  return parseBackup(new TextDecoder().decode(plaintext));
+  return parseBackup(new TextDecoder("utf-8", { fatal: true }).decode(plaintext));
 }
 
 // Only encrypted file contents are staged across a restart; never passwords or decrypted data.
@@ -130,11 +182,7 @@ export function createBackup(snapshot: Snapshot): QianBackup {
 }
 
 export function parseBackup(content: string): QianBackup {
-  let value: unknown;
-  try {
-    value = JSON.parse(content);
-  } catch {
-    throw new Error("The selected file is not valid JSON.");
-  }
-  return validateBackup(value);
+  // Restore historical receipts under the same rules as reopening an existing vault.
+  // New and edited receipts still pass the stricter current-currency rules in the store.
+  return validateBackup(readJson(content, MAX_PLAINTEXT), { allowLegacyCollections: true });
 }

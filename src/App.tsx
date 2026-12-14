@@ -3,7 +3,7 @@ import { AlertCircle, Copy, CreditCard, HandCoins, LayoutDashboard, List, Minus,
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { authorizeSensitiveAction, changePassword, continueWithoutPassword, hasAppPassword, initializeAppLock, removeAppPassword, setupPassword, unlockApp } from "./data/auth";
-import { backupRequiresPassword, clearPendingRestore, decryptBackup, parseBackup, serializeBackup, readPendingRestore, stageBackupRestore } from "./data/backup";
+import { inspectBackup, clearPendingRestore, decryptBackup, serializeBackup, readPendingRestore, stageBackupRestore } from "./data/backup";
 import { getStore, readBackupFile, writeBackupFile } from "./data/store";
 import type { Account, AccountInput, AccountType, Category, CategoryKind, CurrencyDefinition, DataStore, FinanceTransaction, QianBackup, Snapshot, TngCheckpoint, TngCheckpointInput, TngSetupInput, TransactionInput, TransactionKind, Valuation, ValuationInput } from "./data/types";
 import { investmentSource } from "./data/calculations";
@@ -222,11 +222,12 @@ export default function App() {
     try {
       const content = await readBackupFile();
       if (!content) return;
-      const protectedBackup = backupRequiresPassword(content);
+      const backup = inspectBackup(content);
+      const protectedBackup = backup.format === "qian-encrypted-backup";
       if (protectedBackup) await stageBackupRestore(content); else await clearPendingRestore();
       restorePassword.current = null;
       setRestoreError(""); setRestoreContent(content);
-      setPendingBackup(protectedBackup ? null : parseBackup(content));
+      setPendingBackup(protectedBackup ? null : backup);
       setPasswordTask(protectedBackup ? "restore" : null);
     } catch (error) { notify(errorMessage(error, "Could not read this backup."), "error"); }
   }
@@ -251,7 +252,7 @@ export default function App() {
     const content = await serializeBackup(await store.getSnapshot(), await hasAppPassword() ? password : null);
     const now = new Date();
     const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map((value) => String(value).padStart(2, "0")).join("");
-    const exported = await writeBackupFile(`qian-backup-${todayIso(now).replaceAll("-", "")}-${time}.json`, content);
+    const exported = await writeBackupFile(`qian-backup-${todayIso(now).replaceAll("-", "")}-${time}.json`, content, password);
     if (exported) notify("Backup exported.");
     return exported;
   }
